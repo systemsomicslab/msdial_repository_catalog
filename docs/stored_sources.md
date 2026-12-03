@@ -25,7 +25,11 @@ statement, not a legal determination about derivative works.
 Only one collector may run against a source directory. Request starts are separated
 by at least one second, including across restarts. Successful responses are verified
 and reused without a network request. Missing/failed responses are retried on a
-later invocation; hash-corrupt sources fail rather than being silently refetched.
+later invocation if no response was stored. Validation-failing responses are also
+cached for diagnosis, never reused as scientific evidence or silently refetched.
+They can be revalidated offline after a parser fix. Redirects are not followed,
+because they would bypass the request-start limiter. Hash-corrupt sources fail
+rather than being silently refetched.
 The summary is checkpointed after each study. Inspect failures and rerun the same
 command after fixing connectivity. A crash can leave `collection.lock`; verify that
 no collector is running before removing it manually.
