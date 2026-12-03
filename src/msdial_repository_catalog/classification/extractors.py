@@ -6,10 +6,9 @@ contacts a repository service, and it never joins text from two levels into one 
 
 What each repository stores, and so what can be read offline:
 
-- Metabolomics Workbench: the REST summary, the per-analysis records and the factor table. The
-  HTML detail page the crawl also read is NOT stored, and neither is the per-analysis mwTab (step 3
-  of the design). No stored field records acquisition, so a Workbench unit's acquisition is decided
-  only where its own analysis summary names one, and is otherwise Unknown: header-pending.
+- Metabolomics Workbench: REST summaries, per-analysis records and factors, plus the external
+  hashed source store when supplied. Without that store, unavailable mwTab/page evidence is not
+  invented. The mwTab is per analysis; the HTML page remains study-level text.
 - MetaboLights: the ISA study (with each assay's technologyPlatform, technologyType and
   measurementType), every assay table, and the study sample table.
 - MetaboBank: the search entry (IDF properties) and the SDRF rows; a unit's rows are the SDRF rows
@@ -377,8 +376,13 @@ def _workbench_mwtab(out: UnitInput, record: Mapping[str, Any], subrecord: str) 
         elif key == "CH:COLUMN_NAME":
             out.evidence.add("chromatography", "unit_structured", source, key, raw,
                              chromatography_from_column(raw), "chromatography.column_name")
-        elif key in {"MS:MS_COMMENTS", "MS:ACQUISITION_MODE"}:
+        elif key in {"MS:MS_COMMENTS", "MS:ACQUISITION_MODE", "MS:ACQUISITION_TYPE",
+                     "MS:SCAN_TYPE", "MS:SCANNING_CYCLE", "MS:SCANNING_RANGE",
+                     "MS:SCAN_RANGE_MOVERZ", "MS:FRAGMENTATION_METHOD"}:
             _unit_text(out, source, key, raw, ion_mode=False, separation=False)
+            if key == 'MS:FRAGMENTATION_METHOD':
+                out.evidence.add('fragmentation', 'unit_structured', source, key, raw,
+                                 fragmentation_from_field(raw), 'fragmentation.field')
     out.notes.append("Stored per-analysis mwTab read; sample factors retained with analysis attribution.")
 
 

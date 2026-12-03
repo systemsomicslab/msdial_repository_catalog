@@ -166,6 +166,23 @@ class StoredSourcesTests(unittest.TestCase):
         result, _, _ = run("metabolomics_workbench", self.store.overlay(workbench_payload()), "AN007548")
         self.assertEqual(result["acquisition_mode"].value, "DDA")
 
+    def test_acquisition_in_fragmentation_or_cycle_fields(self):
+        for field, value in [('FRAGMENTATION_METHOD', 'Auto MS/MS'),
+                             ('SCANNING_CYCLE', 'Top 4 ions selected for MS/MS')]:
+            with self.subTest(field=field):
+                text = MWTAB.replace('Data dependent acquisition', '-') + f'\nMS:{field}\t{value}\n'
+                self.cache(text)
+                result, _, _ = run('metabolomics_workbench', self.store.overlay(workbench_payload()), 'AN007548')
+                self.assertEqual(result['acquisition_mode'].value, 'DDA')
+                self.assertTrue(any(e.source_field == 'MS:'+field for e in result['acquisition_mode'].evidence))
+                self.store._receipt_path(source_url('mwtab', 'AN007548')).unlink()
+
+    def test_ms1_only_statement_and_auto_msms_require_review(self):
+        text = MWTAB.replace('Data dependent acquisition', 'Lipidomics runs are MS1 data; identifications from pooled MS/MS runs')
+        self.cache(text + '\nMS:FRAGMENTATION_METHOD\tAuto MS/MS\n')
+        result, _, _ = run('metabolomics_workbench', self.store.overlay(workbench_payload()), 'AN007548')
+        self.assertEqual(result['acquisition_mode'].state, 'contested')
+
     def test_triple_quadrupole_evidence_is_not_an_invented_mrm_assignment(self):
         self.cache(MWTAB.replace("Orbitrap", "Triple quadrupole").replace("Data dependent acquisition", "Selected transitions"))
         payload = workbench_payload(ms_instrument_type="Triple quadrupole", ms_instrument_name="")
