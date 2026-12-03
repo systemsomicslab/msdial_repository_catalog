@@ -291,8 +291,7 @@ The work goes in this order. Each step is a PR with its own tests.
    benchmark.
 3. **Contested units.** Recommended: they enter a review list and are not planned automatically; a header read
    after a download-only step can settle them when the author approves that download.
-4. **Workbench licence (D14).** How does `CC BY-NC-ND` bear on redistributing spectra derived from Workbench
-   data? Recommended: record it now, and hold public redistribution of Workbench-derived spectra until the
-   author decides.
+4. **Workbench licence (D14).** Decided by the author on 2026-12-03: spectra derived from Workbench data are
+   published under `CC BY-NC-ND 4.0`. The Catalog still records the licence per crawl, with its date.
 5. **Identity and the new-file migration (sections 4.5 and 5).** Recommended: approve. It changes the contract
    that campaign manifests and Class digests rely on.
