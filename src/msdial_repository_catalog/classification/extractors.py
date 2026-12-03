@@ -350,11 +350,10 @@ def workbench(payload: Mapping[str, Any], unit: Mapping[str, Any], study: Mappin
 
 
 def _workbench_mwtab(out: UnitInput, record: Mapping[str, Any], subrecord: str) -> None:
-    from ..stored_sources import parse_mwtab
+    from ..stored_sources import parse_mwtab, validate_source
 
+    validate_source('mwtab', subrecord, str(record.get('text') or ''))
     parsed = parse_mwtab(str(record.get("text") or ""))
-    if parsed["identity"].get("ANALYSIS_ID") != subrecord:
-        raise ValueError("Stored mwTab does not belong to this analysis")
     source = str(record["url"]) + "#sha256=" + str(record["sha256"])
     for key, parts in parsed["fields"].items():
         raw = " ".join(parts)
