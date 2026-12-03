@@ -264,6 +264,10 @@ def classify(
     run("untargeted")
 
     result["ion_mobility"] = _ion_mobility(ion_mobility_view, result.get("instrument"))
+    explicit_mobility = [item for item in collected.items() if item.field == 'ion_mobility']
+    if explicit_mobility:
+        result['ion_mobility'] = resolve('ion_mobility', [*result['ion_mobility'].evidence, *explicit_mobility],
+                                         combine=single_value, unknown='Unknown')
     return result
 
 
