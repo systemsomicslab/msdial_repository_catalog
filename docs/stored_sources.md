@@ -25,12 +25,22 @@ statement, not a legal determination about derivative works.
 Only one collector may run against a source directory. Request starts are separated
 by at least one second, including across restarts. Successful responses are verified
 and reused without a network request. Missing/failed responses are retried on a
-later invocation; hash-corrupt sources fail rather than being silently refetched.
+later invocation if no response was stored. Validation-failing responses are also
+cached for diagnosis, never reused as scientific evidence or silently refetched.
+They can be revalidated offline after a parser fix. Redirects are not followed,
+because they would bypass the request-start limiter. Hash-corrupt sources fail
+rather than being silently refetched.
 The summary is checkpointed after each study. Inspect failures and rerun the same
 command after fixing connectivity. A crash can leave `collection.lock`; verify that
 no collector is running before removing it manually.
 
 ## Offline classification
+
+Older mwTab documents may have only a DATATRACK_ID, with no ANALYSIS_ID header.
+Recognizable legacy mwTab documents are bound by their requested per-analysis URL,
+not falsely described as self-identifying. Explicit mismatched analysis IDs are
+always rejected. The current binding and historical retrieval validation result
+are recorded separately; a parser correction can validate cached bytes offline.
 
 ```powershell
 python -m msdial_repository_catalog.cli --database catalog-data/old.sqlite classify-report catalog-data/report --source-store catalog-data/sources

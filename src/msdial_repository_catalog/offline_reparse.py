@@ -107,7 +107,7 @@ def factor_acquisition(values: dict[str, str]) -> set[str]:
 
 
 def workbench_units(payload: dict[str, Any]) -> list[dict[str, Any]] | None:
-    from .stored_sources import parse_mwtab
+    from .stored_sources import parse_mwtab, validate_source
 
     metadata = payload.get("repository_metadata") or {}
     mwtab = (metadata.get("stored_sources") or {}).get("mwtab") or {}
@@ -121,9 +121,8 @@ def workbench_units(payload: dict[str, Any]) -> list[dict[str, Any]] | None:
         if not record:
             units.append({**parent, "reparse_status": "mwtab_not_stored"})
             continue
+        validate_source('mwtab', identifier, record['text'])
         parsed = parse_mwtab(record["text"])
-        if parsed["identity"].get("ANALYSIS_ID") != identifier:
-            raise ValueError("mwTab belongs to another analysis")
         by_file: dict[str, list[tuple[dict[str, Any], dict[str, str]]]] = defaultdict(list)
         for sample in parsed["samples"]:
             values = factor_values(sample)
