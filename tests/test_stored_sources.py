@@ -176,8 +176,8 @@ class StoredSourcesTests(unittest.TestCase):
         self.assertEqual(before, database.read_bytes())
         rows = (root / "report" / "units.jsonl").read_text(encoding="utf-8").splitlines()
         record = json.loads(rows[0])
-        self.assertEqual(record["classification"]["acquisition_mode"]["value"], "DDA")
-        self.assertEqual(record["pool"]["new"], "declared")
+        self.assertEqual(record["classification"]["acquisition_mode"]["value"], "FullScan")
+        self.assertIsNone(record["pool"]["new"])
 
     def test_failure_releases_lock(self):
         with self.assertRaises(RuntimeError):

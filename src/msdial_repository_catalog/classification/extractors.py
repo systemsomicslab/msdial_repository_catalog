@@ -262,7 +262,7 @@ def _row_text(out: UnitInput, source: str, rows: list[Mapping[str, Any]], skip: 
 def workbench(payload: Mapping[str, Any], unit: Mapping[str, Any], study: Mapping[str, Any]) -> UnitInput:
     out = UnitInput()
     metadata = payload.get("repository_metadata") or {}
-    subrecord = str(unit.get("source_subrecord_id") or "")
+    subrecord = str(unit.get("parent_source_subrecord_id") or unit.get("source_subrecord_id") or "")
     analysis = next(
         (item for item in metadata.get("analysis") or [] if str(item.get("analysis_id") or "") == subrecord),
         {},
@@ -319,6 +319,21 @@ def workbench(payload: Mapping[str, Any], unit: Mapping[str, Any], study: Mappin
     mwtab = (stored_sources.get("mwtab") or {}).get(subrecord)
     if mwtab:
         _workbench_mwtab(out, mwtab, subrecord)
+        if unit.get("reparse_status") == "mwtab_samples":
+            import json
+            import re
+            from ..offline_reparse import factor_acquisition, factor_values
+
+            source = str(mwtab["url"]) + "#sha256=" + str(mwtab["sha256"])
+            for sample in unit.get("sample_metadata") or []:
+                values = sample.get("values") or {}
+                normalized = {re.sub(r"[^a-z0-9]", "", k.casefold()): str(v) for k, v in values.items()}
+                records = sample.get("factor_records") or []
+                readings = [(json.dumps(r, sort_keys=True), factor_values(r)) for r in records]
+                for raw, parsed_values in readings or [(json.dumps(values, sort_keys=True), normalized)]:
+                    out.evidence.add("acquisition_mode", "unit_structured", source,
+                        "SUBJECT_SAMPLE_FACTORS", raw, factor_acquisition(parsed_values),
+                        "acquisition.sample_factors", keep_unmapped=False)
     else:
         out.notes.append(WORKBENCH_ACQUISITION_NOTE)
     detail = stored_sources.get("detail")
@@ -362,7 +377,7 @@ def _workbench_mwtab(out: UnitInput, record: Mapping[str, Any], subrecord: str) 
                              chromatography_from_column(raw), "chromatography.column_name")
         elif key in {"MS:MS_COMMENTS", "MS:ACQUISITION_MODE"}:
             _unit_text(out, source, key, raw, ion_mode=False, separation=False)
-    out.notes.append("Stored per-analysis mwTab read; sample factors retained for file-level splitting.")
+    out.notes.append("Stored per-analysis mwTab read; sample factors retained with analysis attribution.")
 
 
 def _unit_file_names(unit: Mapping[str, Any]) -> list[str]:

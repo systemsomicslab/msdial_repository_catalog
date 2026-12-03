@@ -1,4 +1,4 @@
-# Stored classification sources (0.7.1, step 3 foundation)
+# Stored classification sources (0.7.1, step 3)
 
 This is a source-only collector, not a Catalog updater. It opens the input database
 using SQLite URI `mode=ro` and `PRAGMA query_only=ON`. It does not construct `Catalog`,
@@ -46,10 +46,22 @@ exact MRM/SRM mode. The report includes every pool transition, as before.
 The new report pool includes Switching polarity, following the policy to process
 positive and negative separately; this does not modify the pinned campaign planner.
 
-## Not completed by this foundation
+## Offline reconstruction
 
-- File-level splitting of mixed MS1-only/DDA/DIA analyses from sample factors.
-- General adapter `reparse_units` support for the other repositories.
+All four adapters expose pure `reparse_units` methods. MetaboLights replays stored
+ISA responses without a network client. MetaboBank and MB-POST regroup their own
+stored rows/files using the evidence engine, not the old joined-text signatures.
+Workbench uses its per-analysis mwTab sample factors. Explicit acquisition tags and
+`ms_level=1` split MS1-only/DDA/DIA groups; `ms_level=2` alone never implies DDA.
+Contradictions on one file remain contested and cannot duplicate that file across
+groups. Member-hash suffixes do not encode the inferred acquisition label.
+
+Reports retain `legacy_parent_unit_id` for split groups. Their temporary report IDs
+are not canonical database IDs. Unit JSONL contains the entire lineage; TSVs retain
+the parent ID. A legacy mutating `reparse` is refused if it would change IDs or groups.
+
+## Separate work
+
 - The full-catalog acceptance counts and recovery of every previously missing source.
 - Canonical identity, aliases, dependent-record migration and schema-4 build tool.
 - Header observations, file/member roles, campaign consumer changes and cutover.
