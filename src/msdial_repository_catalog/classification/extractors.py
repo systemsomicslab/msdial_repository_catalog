@@ -316,6 +316,9 @@ def workbench(payload: Mapping[str, Any], unit: Mapping[str, Any], study: Mappin
     for text, field_name in ((title, "study_title"), (scalar(study.get("description")), "study_summary")):
         study_text_acquisition(out.evidence, study_source, field_name, text, out.instrument_names)
     stored_sources = metadata.get("stored_sources") or {}
+    for failure in metadata.get('stored_source_errors') or []:
+        if failure['identifier'] == subrecord:
+            out.notes.append('Stored source rejected for this analysis: ' + failure['error'])
     mwtab = (stored_sources.get("mwtab") or {}).get(subrecord)
     if mwtab:
         _workbench_mwtab(out, mwtab, subrecord)

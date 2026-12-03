@@ -20,6 +20,34 @@ BASE = "https://www.metabolomicsworkbench.org"
 MAX_BYTES = 64 * 1024 * 1024
 
 
+class SourceValidationError(ValueError):
+    pass
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        return None
+
+
+def _open_metadata(request, *, timeout):
+    # Following a redirect would issue a second request outside the rate limiter.
+    return urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout)
+
+
+def validate_source(kind: str, identifier: str, text: str) -> dict[str, Any]:
+    if kind == "mwtab":
+        if parse_mwtab(text)["identity"].get("ANALYSIS_ID") != identifier:
+            raise SourceValidationError("mwTab response does not identify the requested analysis")
+    elif kind == "summary":
+        rows = parse_records(text) if text.lstrip().startswith(("{", "[")) else parse_tab_blocks(text)
+        if not any(str(row.get("study_id", "")).upper() == identifier for row in rows):
+            raise SourceValidationError("Summary response does not identify the requested study")
+        return {key: row[key] for row in rows for key in ("license", "license_url") if key in row}
+    elif "<html" not in text.casefold() or identifier not in text:
+        raise SourceValidationError("Study detail response is not a study HTML page")
+    return {}
+
+
 def source_url(kind: str, identifier: str) -> str:
     pattern = r"AN\d+" if kind == "mwtab" else r"ST\d+"
     if not re.fullmatch(pattern, identifier):
@@ -47,7 +75,7 @@ def parse_mwtab(text: str) -> dict[str, Any]:
             fields.setdefault(key, []).append("\t".join(cells[1:]).strip())
     identity = {}
     for key in ("ANALYSIS_ID", "STUDY_ID"):
-        match = re.search(rf"\b{key}:(\w+)", text[:2000])
+        match = re.search(rf"\b{key}\s*:\s*(\w+)", text[:2000])
         if match:
             identity[key] = match.group(1)
     return {"identity": identity, "fields": fields, "samples": samples}
@@ -68,6 +96,13 @@ class SourceStore:
         return self.root / "receipts" / f"{key}.json"
 
     def read(self, kind: str, identifier: str) -> dict[str, Any] | None:
+        record = self.read_raw(kind, identifier)
+        if record is not None:
+            validate_source(kind, identifier, record['text'])
+        return record
+
+    def read_raw(self, kind: str, identifier: str) -> dict[str, Any] | None:
+        """Verified bytes, including unusable responses retained for offline investigation."""
         url = source_url(kind, identifier)
         path = self._receipt_path(url)
         if not path.is_file():
@@ -106,7 +141,7 @@ class SourceStore:
         time.sleep(max(0.0, 1.0 - (time.time() - last)))
         _atomic(stamp, str(time.time()).encode())
         request = urllib.request.Request(url, headers={"User-Agent": "MS-DIAL-Catalog-metadata/0.7.1"})
-        with urllib.request.urlopen(request, timeout=90) as response:
+        with _open_metadata(request, timeout=90) as response:
             if response.geturl() != url:
                 raise ValueError("Unexpected metadata redirect; response was not cached")
             data = response.read(MAX_BYTES + 1)
@@ -114,26 +149,22 @@ class SourceStore:
         if len(data) > MAX_BYTES:
             raise ValueError("Metadata response exceeds size limit")
         text = data.decode("utf-8-sig")
-        licence: dict[str, Any] = {}
-        if kind == "mwtab":
-            parsed = parse_mwtab(text)
-            if parsed["identity"].get("ANALYSIS_ID") != identifier:
-                raise ValueError("mwTab response does not identify the requested analysis")
-        elif kind == "summary":
-            rows = parse_records(text) if text.lstrip().startswith(("{", "[")) else parse_tab_blocks(text)
-            if not any(str(row.get("study_id", "")).upper() == identifier for row in rows):
-                raise ValueError("Summary response does not identify the requested study")
-            licence = {key: row[key] for row in rows for key in ("license", "license_url") if key in row}
-        elif "<html" not in text.casefold() or identifier not in text:
-            raise ValueError("Study detail response is not a study HTML page")
+        error = None
+        try:
+            licence = validate_source(kind, identifier, text)
+        except SourceValidationError as failure:
+            licence, error = {}, failure
         digest = hashlib.sha256(data).hexdigest()
         object_path = self.root / "objects" / f"{digest}.gz"
         if not object_path.exists():
             _atomic(object_path, gzip.compress(data, mtime=0))
         receipt = {"schema": "catalog-source.v1", "kind": kind, "identifier": identifier,
                    "url": url, "sha256": digest, "bytes": len(data), "content_type": content_type,
-                   "retrieved_at": datetime.now(timezone.utc).isoformat(), "license": licence}
+                   "retrieved_at": datetime.now(timezone.utc).isoformat(), "license": licence,
+                   "retrieval_validation_error": str(error) if error else None}
         _atomic(self._receipt_path(url), json.dumps(receipt, ensure_ascii=False, indent=2).encode())
+        if error is not None:
+            raise error
         return True
 
     def overlay(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -142,18 +173,26 @@ class SourceStore:
             return payload
         metadata = dict(payload.get("repository_metadata") or {})
         sources: dict[str, Any] = {"mwtab": {}}
+        errors = []
+        def read(kind, identifier):
+            try:
+                return self.read(kind, identifier)
+            except SourceValidationError as error:
+                errors.append({'kind': kind, 'identifier': identifier, 'error': str(error)})
+                return None
         for analysis in metadata.get("analysis") or []:
             identifier = str(analysis.get("analysis_id") or "")
             if re.fullmatch(r"AN\d+", identifier):
-                record = self.read("mwtab", identifier)
+                record = read("mwtab", identifier)
                 if record:
                     sources["mwtab"][identifier] = record
         accession = str(payload.get("accession") or "")
         if re.fullmatch(r"ST\d+", accession):
             for kind in ("summary", "detail"):
-                if record := self.read(kind, accession):
+                if record := read(kind, accession):
                     sources[kind] = record
         metadata["stored_sources"] = sources
+        metadata["stored_source_errors"] = errors
         return {**payload, "repository_metadata": metadata}
 
 

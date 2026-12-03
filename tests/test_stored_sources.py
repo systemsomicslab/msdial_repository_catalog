@@ -50,7 +50,7 @@ class StoredSourcesTests(unittest.TestCase):
 
     def cache(self, text=MWTAB, kind="mwtab", identifier="AN007548"):
         with self.store.collection_lock(), patch(
-            "urllib.request.urlopen", return_value=Response(source_url(kind, identifier), text)
+            "msdial_repository_catalog.stored_sources._open_metadata", return_value=Response(source_url(kind, identifier), text)
         ):
             self.store.fetch(kind, identifier)
 
@@ -63,7 +63,7 @@ class StoredSourcesTests(unittest.TestCase):
 
     def test_cached_response_never_refetched(self):
         self.cache()
-        with patch("urllib.request.urlopen", side_effect=AssertionError("network")):
+        with patch("msdial_repository_catalog.stored_sources._open_metadata", side_effect=AssertionError("network")):
             self.assertFalse(self.store.fetch("mwtab", "AN007548"))
         record = self.store.read("mwtab", "AN007548")
         self.assertEqual(record["text"], MWTAB)
@@ -74,7 +74,7 @@ class StoredSourcesTests(unittest.TestCase):
         self.cache()
         path = next((Path(self.temp.name) / "objects").glob("*.gz"))
         path.write_bytes(gzip.compress(b"changed"))
-        with patch("urllib.request.urlopen", side_effect=AssertionError("network")):
+        with patch("msdial_repository_catalog.stored_sources._open_metadata", side_effect=AssertionError("network")):
             with self.assertRaisesRegex(ValueError, "hash mismatch"):
                 self.store.fetch("mwtab", "AN007548")
 
@@ -90,14 +90,35 @@ class StoredSourcesTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 source_url(kind, identifier)
 
-    def test_error_page_not_cached(self):
+    def test_error_page_cached_for_diagnosis_but_not_classification(self):
         with self.assertRaisesRegex(ValueError, "requested analysis"):
             self.cache("<html>Service unavailable</html>")
-        self.assertIsNone(self.store.read("mwtab", "AN007548"))
+        self.assertEqual(self.store.read_raw("mwtab", "AN007548")['text'], '<html>Service unavailable</html>')
+        with self.assertRaises(ValueError):
+            self.store.read("mwtab", "AN007548")
 
     def test_other_analysis_not_cached(self):
         with self.assertRaises(ValueError):
             self.cache(MWTAB.replace("AN007548", "AN999999"))
+
+    def test_invalid_cached_response_is_not_refetched_or_used_as_evidence(self):
+        with self.assertRaises(ValueError):
+            self.cache('<html>Unavailable</html>')
+        with patch('msdial_repository_catalog.stored_sources._open_metadata', side_effect=AssertionError('network')):
+            with self.assertRaises(ValueError):
+                self.store.fetch('mwtab', 'AN007548')
+        overlay = self.store.overlay(workbench_payload())
+        self.assertEqual(overlay['repository_metadata']['stored_sources']['mwtab'], {})
+        self.assertEqual(len(overlay['repository_metadata']['stored_source_errors']), 1)
+
+    def test_spaced_header_id_is_recognized(self):
+        self.cache(MWTAB.replace('ANALYSIS_ID:', 'ANALYSIS_ID: '))
+        self.assertIsNotNone(self.store.read('mwtab', 'AN007548'))
+
+    def test_redirects_do_not_bypass_rate_limiter(self):
+        from msdial_repository_catalog.stored_sources import _NoRedirect
+
+        self.assertIsNone(_NoRedirect().redirect_request(None, None, 302, '', {}, 'https://example.test'))
 
     def test_summary_licence_is_observed_not_assumed(self):
         self.cache("study_id\tST000001\nlicense\tCC BY-NC-ND\nlicense_url\thttps://creativecommons.org/licenses/by-nc-nd/4.0/",
@@ -108,7 +129,7 @@ class StoredSourcesTests(unittest.TestCase):
     def test_one_second_spacing_persists_across_fetches(self):
         self.cache()
         with self.store.collection_lock(), patch("time.time", return_value=100.0), \
-                patch("time.sleep") as sleep, patch("urllib.request.urlopen", return_value=Response(
+                patch("time.sleep") as sleep, patch("msdial_repository_catalog.stored_sources._open_metadata", return_value=Response(
                     source_url("summary", "ST000001"), "study_id\tST000001")):
             (Path(self.temp.name) / "last-request.txt").write_text("99.8")
             self.store.fetch("summary", "ST000001")
@@ -119,7 +140,7 @@ class StoredSourcesTests(unittest.TestCase):
         payload = workbench_payload()
         before = json.dumps(payload, sort_keys=True)
         overlaid = self.store.overlay(payload)
-        with patch("urllib.request.urlopen", side_effect=AssertionError("network")):
+        with patch("msdial_repository_catalog.stored_sources._open_metadata", side_effect=AssertionError("network")):
             result, _, _ = run("metabolomics_workbench", overlaid, "AN007548")
         self.assertEqual(result["acquisition_mode"].value, "DDA")
         self.assertEqual(result["acquisition_mode"].level, "unit_text")
@@ -162,15 +183,15 @@ class StoredSourcesTests(unittest.TestCase):
                 raise OSError("temporary failure")
             return Response(url, MWTAB)
 
-        with patch("urllib.request.urlopen", side_effect=response), patch("time.sleep"):
+        with patch("msdial_repository_catalog.stored_sources._open_metadata", side_effect=response), patch("time.sleep"):
             first = collect_workbench(database, store)
         self.assertEqual((2, 1), (first["fetched"], len(first["failures"])))
-        with patch("urllib.request.urlopen", return_value=Response(
+        with patch("msdial_repository_catalog.stored_sources._open_metadata", return_value=Response(
                 source_url("detail", "ST000001"), "<html>ST000001 study</html>")) as fetch, patch("time.sleep"):
             second = collect_workbench(database, store)
         self.assertEqual((1, 2, []), (second["fetched"], second["cached"], second["failures"]))
         self.assertEqual(fetch.call_count, 1)
-        with patch("urllib.request.urlopen", side_effect=AssertionError("network")):
+        with patch("msdial_repository_catalog.stored_sources._open_metadata", side_effect=AssertionError("network")):
             report = build_report(database, root / "report", source_store=store)
         self.assertEqual(report["totals"]["units"], 1)
         self.assertEqual(before, database.read_bytes())
