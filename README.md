@@ -146,6 +146,19 @@ msdial-repository-catalog --database catalog-data/catalog.sqlite storage-report
 msdial-repository-catalog --database catalog-data/catalog.sqlite compact-storage --vacuum
 ```
 
+Report how the evidence-level classification engine (`classification/`, step 1 of
+the classification reorganization design, `docs/classification_reorganization.md`)
+would classify every unit, beside the stored columns. The database is opened
+strictly read-only (sqlite `mode=ro`, `query_only`), so this is safe while a
+campaign holds the Catalog lock; it writes `units.jsonl`, `units.tsv`,
+`pool_changes.tsv` and `summary.json` to the output directory and changes no
+stored data:
+
+```powershell
+msdial-repository-catalog --database catalog-data/catalog.sqlite `
+  classify-report F:\reports\classify-report
+```
+
 Do not commit generated SQLite files to Git. See
 [Storage profiles](docs/storage_profiles.md) for the distribution architecture,
 migration procedure, and separation between shareable catalog data and local

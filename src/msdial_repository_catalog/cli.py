@@ -118,7 +118,36 @@ def main(argv: list[str] | None = None) -> int:
     release.add_argument("output_directory")
     release.add_argument("--include-provenance", action="store_true")
 
+    classify_report = commands.add_parser(
+        "classify-report",
+        help=(
+            "Classify every unit from its stored payload with the evidence-level engine and write a "
+            "JSON/TSV report beside the stored columns; opens the database strictly read-only"
+        ),
+    )
+    classify_report.add_argument("output_directory")
+    classify_report.add_argument(
+        "--repository", action="append", choices=list(REPOSITORIES),
+        help="Repository to report; repeat as needed. Defaults to all repositories.",
+    )
+    classify_report.add_argument("--limit", type=int, help="Report only the first N studies.")
+
     args = parser.parse_args(argv)
+    if args.command == "classify-report":
+        # Never construct Catalog here: its initialize() migrates and writes. The report opens the
+        # file with an sqlite mode=ro URI and query_only, and takes no campaign lock.
+        import sys
+
+        from .classification.report import build_report
+
+        result = build_report(
+            args.database, args.output_directory, repositories=args.repository, limit=args.limit,
+            progress=lambda message: print(message, file=sys.stderr, flush=True),
+        )
+        print(json.dumps({key: result[key] for key in (
+            "schema", "rule_version", "code_version", "database", "opened", "totals", "files"
+        )}, ensure_ascii=False, indent=2))
+        return 0
     if args.command == "reparse":
         from .reparse import reparse_catalog
 
