@@ -115,6 +115,20 @@ class StoredSourcesTests(unittest.TestCase):
         self.cache(MWTAB.replace('ANALYSIS_ID:', 'ANALYSIS_ID: '))
         self.assertIsNotNone(self.store.read('mwtab', 'AN007548'))
 
+    def test_legacy_datatrack_document_is_bound_to_requested_url(self):
+        legacy = MWTAB.replace('#METABOLOMICS WORKBENCH STUDY_ID:ST000001 ANALYSIS_ID:AN007548',
+            '#METABOLOMICS WORKBENCH old_mwtab.txt DATATRACK_ID:123')
+        legacy += '\nST:STUDY_TITLE\tA study\n'
+        self.cache(legacy)
+        record = self.store.read('mwtab', 'AN007548')
+        self.assertIn('legacy header', record['identity_binding'])
+
+    def test_legacy_fallback_does_not_accept_explicit_wrong_analysis_id(self):
+        legacy = MWTAB.replace('AN007548', 'AN999999') + '\nST:STUDY_TITLE\tA study\n'
+        legacy = legacy.replace('WORKBENCH STUDY_ID', 'WORKBENCH DATATRACK_ID:123 STUDY_ID')
+        with self.assertRaises(ValueError):
+            self.cache(legacy)
+
     def test_redirects_do_not_bypass_rate_limiter(self):
         from msdial_repository_catalog.stored_sources import _NoRedirect
 

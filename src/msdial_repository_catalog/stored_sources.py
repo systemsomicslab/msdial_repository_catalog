@@ -36,7 +36,13 @@ def _open_metadata(request, *, timeout):
 
 def validate_source(kind: str, identifier: str, text: str) -> dict[str, Any]:
     if kind == "mwtab":
-        if parse_mwtab(text)["identity"].get("ANALYSIS_ID") != identifier:
+        parsed = parse_mwtab(text)
+        stated = parsed['identity'].get('ANALYSIS_ID')
+        legacy = (stated is None and text.startswith('#METABOLOMICS WORKBENCH ')
+                  and re.search(r'\bDATATRACK_ID\s*:\s*\d+', text[:2000])
+                  and 'ST:STUDY_TITLE' in parsed['fields']
+                  and re.search(r'(?m)^(?:MS|CH|NM|NMR):[A-Z_]+\s*\t', text))
+        if stated != identifier and not legacy:
             raise SourceValidationError("mwTab response does not identify the requested analysis")
     elif kind == "summary":
         rows = parse_records(text) if text.lstrip().startswith(("{", "[")) else parse_tab_blocks(text)
@@ -99,6 +105,10 @@ class SourceStore:
         record = self.read_raw(kind, identifier)
         if record is not None:
             validate_source(kind, identifier, record['text'])
+            if kind == 'mwtab':
+                record['current_identity_binding'] = ('response-analysis-id'
+                    if parse_mwtab(record['text'])['identity'].get('ANALYSIS_ID')
+                    else 'request-analysis-url; legacy header lacks analysis ID')
         return record
 
     def read_raw(self, kind: str, identifier: str) -> dict[str, Any] | None:
@@ -162,6 +172,9 @@ class SourceStore:
                    "url": url, "sha256": digest, "bytes": len(data), "content_type": content_type,
                    "retrieved_at": datetime.now(timezone.utc).isoformat(), "license": licence,
                    "retrieval_validation_error": str(error) if error else None}
+        if kind == 'mwtab':
+            receipt['identity_binding'] = ('response-analysis-id' if parse_mwtab(text)['identity'].get('ANALYSIS_ID')
+                                           else 'request-analysis-url; legacy header lacks analysis ID')
         _atomic(self._receipt_path(url), json.dumps(receipt, ensure_ascii=False, indent=2).encode())
         if error is not None:
             raise error

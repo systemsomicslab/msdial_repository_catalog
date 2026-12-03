@@ -36,6 +36,12 @@ no collector is running before removing it manually.
 
 ## Offline classification
 
+Older mwTab documents may have only a DATATRACK_ID, with no ANALYSIS_ID header.
+Recognizable legacy mwTab documents are bound by their requested per-analysis URL,
+not falsely described as self-identifying. Explicit mismatched analysis IDs are
+always rejected. The current binding and historical retrieval validation result
+are recorded separately; a parser correction can validate cached bytes offline.
+
 ```powershell
 python -m msdial_repository_catalog.cli --database catalog-data/old.sqlite classify-report catalog-data/report --source-store catalog-data/sources
 ```
