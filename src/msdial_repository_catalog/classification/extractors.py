@@ -315,9 +315,54 @@ def workbench(payload: Mapping[str, Any], unit: Mapping[str, Any], study: Mappin
     _study_text(out, study_source, "study_summary", scalar(study.get("description")))
     for text, field_name in ((title, "study_title"), (scalar(study.get("description")), "study_summary")):
         study_text_acquisition(out.evidence, study_source, field_name, text, out.instrument_names)
-    out.notes.append(WORKBENCH_ACQUISITION_NOTE)
+    stored_sources = metadata.get("stored_sources") or {}
+    mwtab = (stored_sources.get("mwtab") or {}).get(subrecord)
+    if mwtab:
+        _workbench_mwtab(out, mwtab, subrecord)
+    else:
+        out.notes.append(WORKBENCH_ACQUISITION_NOTE)
+    detail = stored_sources.get("detail")
+    if detail:
+        from ..adapters.common import html_text
+
+        # A study page never becomes unit evidence merely because it mentions an instrument.
+        _study_text(out, detail["url"], "study detail HTML", html_text(detail["text"]))
     out.rows = [dict(item.get("values") or {}) for item in unit.get("sample_metadata") or []]
     return out
+
+
+def _workbench_mwtab(out: UnitInput, record: Mapping[str, Any], subrecord: str) -> None:
+    from ..stored_sources import parse_mwtab
+
+    parsed = parse_mwtab(str(record.get("text") or ""))
+    if parsed["identity"].get("ANALYSIS_ID") != subrecord:
+        raise ValueError("Stored mwTab does not belong to this analysis")
+    source = str(record["url"]) + "#sha256=" + str(record["sha256"])
+    for key, parts in parsed["fields"].items():
+        raw = " ".join(parts)
+        if key in {"MS:INSTRUMENT_NAME", "MS:INSTRUMENT"}:
+            _instrument(out, "unit_structured", source, key, raw)
+        elif key == "MS:INSTRUMENT_TYPE":
+            _analyzer(out, "unit_structured", source, key, raw)
+            if instrument_class(raw) == "QqQ":
+                out.evidence.add("untargeted", "unit_structured", source, key, raw, {"false"},
+                                 "untargeted.triple_quadrupole")
+        elif key == "MS:ION_MODE":
+            out.evidence.add("ion_mode", "unit_structured", source, key, raw,
+                             ion_mode_from_field(raw), "ion_mode.field")
+        elif key in {"MS:MS_TYPE", "MS:IONIZATION_TYPE"}:
+            _ionization(out, "unit_structured", source, key, raw)
+        elif key == "CH:CHROMATOGRAPHY_TYPE":
+            _structured_separation(out, "unit_structured", source, key, raw,
+                                   "separation.chromatography_type")
+            out.evidence.add("chromatography", "unit_structured", source, key, raw,
+                             chromatography_from_declared(raw), "chromatography.declared")
+        elif key == "CH:COLUMN_NAME":
+            out.evidence.add("chromatography", "unit_structured", source, key, raw,
+                             chromatography_from_column(raw), "chromatography.column_name")
+        elif key in {"MS:MS_COMMENTS", "MS:ACQUISITION_MODE"}:
+            _unit_text(out, source, key, raw, ion_mode=False, separation=False)
+    out.notes.append("Stored per-analysis mwTab read; sample factors retained for file-level splitting.")
 
 
 def _unit_file_names(unit: Mapping[str, Any]) -> list[str]:

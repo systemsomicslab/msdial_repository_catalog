@@ -409,7 +409,7 @@ class MetaboLightsTests(unittest.TestCase):
         subrecord = payload["analysis_units"][0]["source_subrecord_id"]
         classification, _, _ = run("metabolights", payload, subrecord)
         self.assertEqual("Switching", classification["ion_mode"].value)
-        self.assertIn("ion_mode Switching", new_pool(classification)[1])
+        self.assertNotIn("ion_mode Switching", new_pool(classification)[1])
 
     def test_separate_polarity_rows_are_both(self) -> None:
         payload = metabolights_payload([metabolights_row("a", "positive"), metabolights_row("b", "negative")])

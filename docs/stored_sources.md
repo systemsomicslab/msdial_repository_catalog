@@ -1,0 +1,66 @@
+# Stored classification sources (0.7.1, step 3 foundation)
+
+This is a source-only collector, not a Catalog updater. It opens the input database
+using SQLite URI `mode=ro` and `PRAGMA query_only=ON`. It does not construct `Catalog`,
+migrate a schema, take a campaign lock, change units, or download raw data.
+
+## Bounded collection
+
+```powershell
+$env:PYTHONPATH = "src"
+python -m msdial_repository_catalog.cli --database catalog-data/old.sqlite collect-sources catalog-data/sources --accession ST000001 --limit 1
+```
+
+The default limit is one study. Increase it explicitly only after a pilot is checked.
+It requests the study REST summary, the HTML detail page, and the mwTab for each
+analysis ID in that study's stored analysis records. URLs are allowlisted by kind
+and identifier; no download-archive URL is accepted.
+
+Successful responses are stored as gzip objects addressed by the SHA-256 of the
+original response bytes. Per-URL receipts record URL, hash, original byte count,
+content type and UTC retrieval time. Summary receipts record the license and its
+URL exactly as returned, never a hard-coded license. This records the source
+statement, not a legal determination about derivative works.
+
+Only one collector may run against a source directory. Request starts are separated
+by at least one second, including across restarts. Successful responses are verified
+and reused without a network request. Missing/failed responses are retried on a
+later invocation; hash-corrupt sources fail rather than being silently refetched.
+The summary is checkpointed after each study. Inspect failures and rerun the same
+command after fixing connectivity. A crash can leave `collection.lock`; verify that
+no collector is running before removing it manually.
+
+## Offline classification
+
+```powershell
+python -m msdial_repository_catalog.cli --database catalog-data/old.sqlite classify-report catalog-data/report --source-store catalog-data/sources
+```
+
+Existing behavior is preserved without `--source-store`. With it, verified sources
+are attached to copies of the stored payloads, in memory only. CH and MS metadata
+are read at unit level, identified by analysis ID. The HTML detail page remains
+study text. Evidence records identify the source URL plus its response hash.
+Repeated mwTab fields and sample/factor records are retained. Triple-quadrupole
+instrument evidence can establish targeted acquisition, but does not invent an
+exact MRM/SRM mode. The report includes every pool transition, as before.
+The new report pool includes Switching polarity, following the policy to process
+positive and negative separately; this does not modify the pinned campaign planner.
+
+## Not completed by this foundation
+
+- File-level splitting of mixed MS1-only/DDA/DIA analyses from sample factors.
+- General adapter `reparse_units` support for the other repositories.
+- The full-catalog acceptance counts and recovery of every previously missing source.
+- Canonical identity, aliases, dependent-record migration and schema-4 build tool.
+- Header observations, file/member roles, campaign consumer changes and cutover.
+
+Those are subsequent work. Do not run the legacy mutating `reparse` command on a
+campaign database. In particular this collector does not authorize a schema upgrade.
+
+Tests use synthetic payloads and temporary databases, with HTTP mocked except for
+an explicitly requested local pilot. Run:
+
+```powershell
+$env:PYTHONPATH = "src"
+python -m unittest discover -s tests -t tests
+```

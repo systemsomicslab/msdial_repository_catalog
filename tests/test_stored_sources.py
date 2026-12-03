@@ -1,0 +1,200 @@
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from msdial_repository_catalog.stored_sources import SourceStore, collect_workbench, parse_mwtab, source_url
+from test_classification import run, workbench_payload
+
+
+MWTAB = """#METABOLOMICS WORKBENCH STUDY_ID:ST000001 ANALYSIS_ID:AN007548
+#CHROMATOGRAPHY
+CH:CHROMATOGRAPHY_TYPE\tHILIC
+MS:INSTRUMENT_TYPE\tOrbitrap
+MS:ION_MODE\tPOSITIVE
+MS:MS_COMMENTS\tData dependent acquisition
+MS:MS_COMMENTS\tusing CID
+SUBJECT_SAMPLE_FACTORS\tpatient1\tsample1\tbatch:1 | ms_level:1\traw_file:a.raw
+"""
+
+
+class Response:
+    headers = {"Content-Type": "text/plain"}
+
+    def __init__(self, url, text):
+        self.url, self.data = url, text.encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+    def geturl(self):
+        return self.url
+
+    def read(self, size):
+        return self.data[:size]
+
+
+class StoredSourcesTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.store = SourceStore(self.temp.name)
+
+    def cache(self, text=MWTAB, kind="mwtab", identifier="AN007548"):
+        with self.store.collection_lock(), patch(
+            "urllib.request.urlopen", return_value=Response(source_url(kind, identifier), text)
+        ):
+            self.store.fetch(kind, identifier)
+
+    def test_mwtab_preserves_wrapped_comments_and_factors(self):
+        parsed = parse_mwtab(MWTAB.replace("\n", "\r\r\n"))
+        self.assertEqual(parsed["identity"]["ANALYSIS_ID"], "AN007548")
+        self.assertEqual(parsed["fields"]["MS:MS_COMMENTS"], ["Data dependent acquisition", "using CID"])
+        self.assertEqual(parsed["samples"][0]["factors"], "batch:1 | ms_level:1")
+        self.assertEqual(parsed["samples"][0]["additional"], "raw_file:a.raw")
+
+    def test_cached_response_never_refetched(self):
+        self.cache()
+        with patch("urllib.request.urlopen", side_effect=AssertionError("network")):
+            self.assertFalse(self.store.fetch("mwtab", "AN007548"))
+        record = self.store.read("mwtab", "AN007548")
+        self.assertEqual(record["text"], MWTAB)
+        self.assertEqual(record["sha256"], hashlib.sha256(MWTAB.encode()).hexdigest())
+        self.assertIn("retrieved_at", record)
+
+    def test_corruption_fails_without_refetch(self):
+        self.cache()
+        path = next((Path(self.temp.name) / "objects").glob("*.gz"))
+        path.write_bytes(gzip.compress(b"changed"))
+        with patch("urllib.request.urlopen", side_effect=AssertionError("network")):
+            with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                self.store.fetch("mwtab", "AN007548")
+
+    def test_lock_excludes_another_collector(self):
+        with self.store.collection_lock():
+            with self.assertRaisesRegex(RuntimeError, "locked"):
+                with self.store.collection_lock():
+                    pass
+        self.assertFalse((Path(self.temp.name) / "collection.lock").exists())
+
+    def test_invalid_identifiers_and_kinds_are_rejected(self):
+        for kind, identifier in (("mwtab", "../../raw"), ("raw", "ST000001"), ("mwtab", "ST000001")):
+            with self.assertRaises(ValueError):
+                source_url(kind, identifier)
+
+    def test_error_page_not_cached(self):
+        with self.assertRaisesRegex(ValueError, "requested analysis"):
+            self.cache("<html>Service unavailable</html>")
+        self.assertIsNone(self.store.read("mwtab", "AN007548"))
+
+    def test_other_analysis_not_cached(self):
+        with self.assertRaises(ValueError):
+            self.cache(MWTAB.replace("AN007548", "AN999999"))
+
+    def test_summary_licence_is_observed_not_assumed(self):
+        self.cache("study_id\tST000001\nlicense\tCC BY-NC-ND\nlicense_url\thttps://creativecommons.org/licenses/by-nc-nd/4.0/",
+                   "summary", "ST000001")
+        receipt = self.store.read("summary", "ST000001")
+        self.assertEqual(receipt["license"]["license"], "CC BY-NC-ND")
+
+    def test_one_second_spacing_persists_across_fetches(self):
+        self.cache()
+        with self.store.collection_lock(), patch("time.time", return_value=100.0), \
+                patch("time.sleep") as sleep, patch("urllib.request.urlopen", return_value=Response(
+                    source_url("summary", "ST000001"), "study_id\tST000001")):
+            (Path(self.temp.name) / "last-request.txt").write_text("99.8")
+            self.store.fetch("summary", "ST000001")
+            self.assertAlmostEqual(sleep.call_args.args[0], 0.8)
+
+    def test_overlay_is_offline_and_does_not_mutate_payload(self):
+        self.cache()
+        payload = workbench_payload()
+        before = json.dumps(payload, sort_keys=True)
+        overlaid = self.store.overlay(payload)
+        with patch("urllib.request.urlopen", side_effect=AssertionError("network")):
+            result, _, _ = run("metabolomics_workbench", overlaid, "AN007548")
+        self.assertEqual(result["acquisition_mode"].value, "DDA")
+        self.assertEqual(result["acquisition_mode"].level, "unit_text")
+        self.assertEqual(json.dumps(payload, sort_keys=True), before)
+
+    def test_study_detail_cannot_override_unit_mwtab(self):
+        self.cache()
+        self.cache("<html>ST000001 uses DIA acquisition</html>", "detail", "ST000001")
+        result, _, _ = run("metabolomics_workbench", self.store.overlay(workbench_payload()), "AN007548")
+        self.assertEqual(result["acquisition_mode"].value, "DDA")
+
+    def test_triple_quadrupole_evidence_is_not_an_invented_mrm_assignment(self):
+        self.cache(MWTAB.replace("Orbitrap", "Triple quadrupole").replace("Data dependent acquisition", "Selected transitions"))
+        payload = workbench_payload(ms_instrument_type="Triple quadrupole", ms_instrument_name="")
+        result, _, _ = run("metabolomics_workbench", self.store.overlay(payload), "AN007548")
+        self.assertEqual(result["untargeted"].value, "false")
+        self.assertEqual(result["acquisition_mode"].value, "Unknown")
+
+    def test_collector_and_report_leave_database_unchanged_and_resume(self):
+        from msdial_repository_catalog.classification.report import build_report
+        from msdial_repository_catalog.normalize import project_to_study
+        from msdial_repository_catalog.storage import Catalog
+
+        root = Path(self.temp.name)
+        database = root / "catalog.sqlite"
+        payload = workbench_payload()
+        payload["analysis_units"][0].update({"label": "MS", "separation": "LC-MS",
+            "chromatography": "HILIC", "ion_mode": "Positive", "acquisition_mode": "Unknown",
+            "ion_mobility": "Unknown", "instrument": "Orbitrap", "untargeted": None})
+        with Catalog(database) as catalog:
+            catalog.ingest_study(project_to_study(payload, "test"))
+        before = database.read_bytes()
+        store = root / "sources"
+
+        def response(request, **kwargs):
+            url = request.full_url
+            if "summary/json" in url:
+                return Response(url, "study_id\tST000001\nlicense\tCC BY-NC-ND")
+            if "DRCCMetadata" in url:
+                raise OSError("temporary failure")
+            return Response(url, MWTAB)
+
+        with patch("urllib.request.urlopen", side_effect=response), patch("time.sleep"):
+            first = collect_workbench(database, store)
+        self.assertEqual((2, 1), (first["fetched"], len(first["failures"])))
+        with patch("urllib.request.urlopen", return_value=Response(
+                source_url("detail", "ST000001"), "<html>ST000001 study</html>")) as fetch, patch("time.sleep"):
+            second = collect_workbench(database, store)
+        self.assertEqual((1, 2, []), (second["fetched"], second["cached"], second["failures"]))
+        self.assertEqual(fetch.call_count, 1)
+        with patch("urllib.request.urlopen", side_effect=AssertionError("network")):
+            report = build_report(database, root / "report", source_store=store)
+        self.assertEqual(report["totals"]["units"], 1)
+        self.assertEqual(before, database.read_bytes())
+        rows = (root / "report" / "units.jsonl").read_text(encoding="utf-8").splitlines()
+        record = json.loads(rows[0])
+        self.assertEqual(record["classification"]["acquisition_mode"]["value"], "DDA")
+        self.assertEqual(record["pool"]["new"], "declared")
+
+    def test_failure_releases_lock(self):
+        with self.assertRaises(RuntimeError):
+            with self.store.collection_lock():
+                raise RuntimeError("stopped")
+        with self.store.collection_lock():
+            pass
+
+    def test_switching_stays_in_new_lc_pool(self):
+        from msdial_repository_catalog.classification.report import new_pool
+
+        self.cache(MWTAB.replace("MS:ION_MODE\tPOSITIVE", "MS:ION_MODE\tpolarity switching"))
+        payload = workbench_payload(ion_mode="polarity switching", analysis_summary="HILIC")
+        result, _, _ = run("metabolomics_workbench", self.store.overlay(payload), "AN007548")
+        self.assertEqual(result["ion_mode"].value, "Switching")
+        self.assertEqual(new_pool(result), ("declared", []))
+
+
+if __name__ == "__main__":
+    unittest.main()

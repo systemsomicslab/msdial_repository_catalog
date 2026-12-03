@@ -45,6 +45,7 @@ from .vocabulary import HIGH_RESOLUTION_CLASSES, instrument_class
 REPORT_SCHEMA = "msdial-catalog-classify-report.v1"
 POOL_ACQUISITION = ("DDA", "DIA", "AIF", "SWATH")
 POOL_ION_MODES = ("Positive", "Negative", "Both")
+NEW_POOL_ION_MODES = (*POOL_ION_MODES, "Switching")
 POOL_FIELDS = ("separation", "acquisition_mode", "ion_mode", "untargeted")
 LEGACY_COLUMNS = (
     "separation", "chromatography", "ion_mode", "acquisition_mode", "ion_mobility", "instrument",
@@ -100,7 +101,7 @@ def new_pool(classification: Mapping[str, Resolution]) -> tuple[str | None, list
             reasons.append(f"{name} contested")
     if separation.value != "LC-MS":
         reasons.append(f"separation {separation.value}")
-    if ion_mode.value not in POOL_ION_MODES:
+    if ion_mode.value not in NEW_POOL_ION_MODES:
         reasons.append(f"ion_mode {ion_mode.value}")
     if untargeted.value == "false":
         reasons.append("untargeted false")
@@ -229,9 +230,13 @@ def build_report(
     repositories: Iterable[str] | None = None,
     limit: int | None = None,
     progress: Any = None,
+    source_store: str | Path | None = None,
 ) -> dict[str, Any]:
     """Classify every unit of a Catalog database read-only and write the report files."""
     started = datetime.now(timezone.utc)
+    from ..stored_sources import SourceStore
+
+    sources = SourceStore(source_store) if source_store is not None else None
     output = Path(output_directory)
     output.mkdir(parents=True, exist_ok=True)
     connection = open_read_only(database)
@@ -274,6 +279,8 @@ def build_report(
                     progress(f"{index}/{len(studies)} studies")
                 try:
                     payload = _payload(connection, study["study_id"])
+                    if sources is not None:
+                        payload = sources.overlay(payload)
                     payload_error = ""
                 except Exception as error:  # A corrupt blob is reported, not fatal.
                     payload, payload_error = {}, f"{type(error).__name__}: {error}"
@@ -299,12 +306,19 @@ def build_report(
                         pool_tsv.writerow(_pool_row(change, record))
                     summary.add(record, classification, unit_files)
         result = summary.result()
+        if sources is not None:
+            result["workbench_acquisition"]["note"] = (
+                "Verified external sources were read where cached; missing sources remain "
+                "header-pending. The per-unit notes identify coverage. Mixed sample-factor "
+                "acquisition splitting is not implemented by this foundation."
+            )
         result.update({
             "schema": REPORT_SCHEMA,
             "rule_version": RULE_VERSION,
             "code_version": _code_version(),
             "database": str(Path(database).resolve()),
             "database_schema_version": schema,
+            "source_store": str(Path(source_store).resolve()) if source_store is not None else None,
             "opened": "read-only (sqlite URI mode=ro, PRAGMA query_only=ON); no row written, campaign lock not taken",
             "repositories": selected or "all",
             "study_count": len(studies),
@@ -313,7 +327,7 @@ def build_report(
             "pool_rules": {
                 "declared": "separation LC-MS; acquisition DDA, DIA, AIF or SWATH; untargeted not false; ion mode Positive, Negative or Both",
                 "acquisition_unknown": "separation LC-MS; acquisition Unknown; untargeted not false; ion mode Positive, Negative or Both",
-                "new_classification": "the same rules, and none of separation, acquisition_mode, ion_mode or untargeted contested",
+                "new_classification": "the same rules, plus Switching polarity (run separately by polarity), and none of separation, acquisition_mode, ion_mode or untargeted contested",
                 "audit_comparable": "separation LC-MS (decided); acquisition DDA, DIA, AIF, SWATH or Unknown (not contested); untargeted not false (not contested); ion mode not read",
                 "source": "code-campaign scripts/campaign/plan.py _POOL_WHERE (read only)",
             },
