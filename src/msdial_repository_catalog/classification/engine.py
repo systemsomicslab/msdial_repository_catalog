@@ -257,6 +257,15 @@ def classify(
     run("fragmentation")
     run("target_omics")
 
+    analyzer = result['instrument_class']
+    if (acquisition.state == 'unknown' and analyzer.state == 'decided'
+            and analyzer.value == 'QqQ' and analyzer.level in UNIT_LEVELS
+            and separation.state == 'decided' and separation.value == 'LC-MS'):
+        # Targeted eligibility can be inferred; MRM versus SRM versus SIM cannot.
+        collected.add('untargeted', str(analyzer.level), 'classification', 'instrument_class',
+                      'QqQ', {'false'}, 'untargeted.qqq_targeted_fallback')
+        acquisition.note = 'Targeted eligibility inferred from LC-MS QqQ; exact acquisition mode not observed'
+
     if acquisition.state == "decided" and acquisition.level in UNIT_LEVELS and acquisition.value in TARGETED_ACQUISITION:
         # A unit whose own record says MRM, SRM or SIM is targeted, whatever the study's prose says.
         collected.add("untargeted", str(acquisition.level), "classification", "acquisition_mode",
