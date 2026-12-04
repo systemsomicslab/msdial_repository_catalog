@@ -55,6 +55,8 @@ There are 238 additional pool transitions against the final step-4 report.
 Classification-cohort outcomes remain unchanged; the changes are file eligibility
 gates, not invented acquisition evidence. Complete row-level pool transitions and
 membership evidence are retained with the local verification artifacts.
+The combined step-3 to final step-5 comparison has 641 changed rows (the two
+stepwise counts must not simply be added, because some rows change twice).
 
 ## Tests
 
@@ -65,6 +67,21 @@ retained listing provenance, safe member paths, vendor folders, seed replay,
 unsupported encodings, explicit document/packed-table roles, all spectral columns,
 encoding associations, scope-review flags and MS1-only unit-member projection.
 
-Final NEW schema-4 dependent/ledger reference verification is recorded separately
-in its build validation JSON. The campaign consumer and cutover remain steps 7/8;
-this PR does not activate a new planner or change a running campaign.
+## Final schema-4 output
+
+The NEW file is 6,094,471,168 bytes, finalized on 2026-12-05 JST for this
+2026-12-04 verification task. It has 9,897 analysis-unit rows (including retained
+legacy scopes), 9,854 aliases and 38,176 unit/member associations. The source report
+is a different, source-row view and need not have an identical row count.
+High-confidence headers mark 3,819 raw and 1,982 converted unit/member associations
+as MS1-only; 7,734 unresolved declarations stay `declared_pending`.
+
+All 789 dependent IDs resolve. The stage4 snapshot has 256 rows / 235 distinct IDs,
+all resolved; stage4b has 241 rows / 229 distinct IDs, all resolved. Foreign-key
+violations: zero; quick_check: `ok`; all 5,601 studies projected without reparse
+exceptions. All five original HR unknown-intent rows were also checked directly
+in the final database and retain `untargeted_unresolved` review gates.
+
+The build's `published=true` means that its NEW local file passed validation; it
+does not mean GitHub data publication or live activation. The campaign consumer
+and cutover remain steps 7/8; this PR does not change a running campaign.
