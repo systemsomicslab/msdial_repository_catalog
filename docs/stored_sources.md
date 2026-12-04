@@ -72,11 +72,12 @@ the parent ID. A legacy mutating `reparse` is refused if it would change IDs or 
 
 ## Separate work
 
-- The full-catalog acceptance counts and recovery of every previously missing source.
+- Full collection and offline replay results are in [the verification report](stored_sources_verification.md).
+  Metadata-only scientific acceptance remains partial where the source is silent or contradictory.
 - Canonical identity, aliases, dependent-record migration and schema-4 build tool.
 - Header observations, file/member roles, campaign consumer changes and cutover.
 
-Those are subsequent work. Do not run the legacy mutating `reparse` command on a
+The latter items are separate work. Do not run the legacy mutating `reparse` command on a
 campaign database. In particular this collector does not authorize a schema upgrade.
 
 Tests use synthetic payloads and temporary databases, with HTTP mocked except for
