@@ -108,7 +108,7 @@ def new_pool(classification: Mapping[str, Resolution], dispositions=()) -> tuple
     if untargeted.value == "false" and not study_only_targeted:
         reasons.append("untargeted false")
     for item in dispositions:
-        if item['scope'] == 'execution':
+        if item['scope'] in {'execution', 'review'}:
             reasons.append('disposition ' + item['code'])
     if acquisition.value not in POOL_ACQUISITION and not (acquisition.value == "Unknown" and acquisition.state == "unknown"):
         reasons.append(f"acquisition_mode {acquisition.value}")
@@ -387,6 +387,8 @@ def build_report(
                 "declared": "separation LC-MS; acquisition DDA, DIA, AIF or SWATH; untargeted not false; ion mode Positive, Negative or Both",
                 "acquisition_unknown": "separation LC-MS; acquisition Unknown; untargeted not false; ion mode Positive, Negative or Both",
                 "new_classification": "the same rules, plus Switching polarity (run separately by polarity), and none of separation, acquisition_mode, ion_mode or untargeted contested",
+                "study_only_targeted_hr": "study-level targeted assertions on high-resolution units remain header_pending_low_priority, not excluded",
+                "raw_header_dispositions": "execution/review dispositions prevent automatic planning; historical campaign outcomes are scoped, not new authorizations",
                 "audit_comparable": "separation LC-MS (decided); acquisition DDA, DIA, AIF, SWATH or Unknown (not contested); untargeted not false (not contested); ion mode not read",
                 "source": "code-campaign scripts/campaign/plan.py _POOL_WHERE (read only)",
             },

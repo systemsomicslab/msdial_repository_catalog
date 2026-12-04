@@ -309,7 +309,7 @@ def observation_evidence(row, *, partial=False):
         canonical = values.get(raw) if isinstance(raw, (str, bool)) else None
         confidence = float(fact.get('confidence') or 0)
         decisive = confidence >= 0.8 and fact.get('source') != 'Derived'
-        if key == 'method' and partial and canonical in {'FullScan', 'Product-ion only'}:
+        if key == 'method' and partial and canonical in {'PRM', 'FullScan', 'Product-ion only'}:
             decisive = False
         if key == 'separation' and fact.get('source') == 'Derived':
             # A vendor/model default is not an observed chromatographic separation.
@@ -392,7 +392,8 @@ class HeaderStore:
             if item.decisive and ((item.field == 'fragmentation' and item.canonical_value in {'EAD','OAD','ETD','UVPD'})
                                  or (item.field == 'ion_mobility' and item.canonical_value == 'Enabled')):
                 dispositions.append({'code': 'non_cid_fragmentation' if item.field == 'fragmentation' else 'ion_mobility',
-                                     'scope': 'execution', 'details': {'observation': item.source, 'value': item.canonical_value}})
+                                     'scope': 'review' if partial else 'execution',
+                                     'details': {'observation': item.source, 'value': item.canonical_value}})
         # Keep all historical outcomes; only the original unsplit unit is eligible for a terminal disposition.
         outcomes = [dict(row) for row in self.connection.execute(
             'SELECT * FROM campaign_outcome WHERE repository=? AND accession=?', (repository, accession)) if row['unit_id'] in ids]

@@ -244,6 +244,14 @@ def _project_studies(connection, store, progress, headers=None):
                     "instrument": unit.get("instrument", ""), "samples": [{"attributes": r} for r in inputs.rows],
                     "files": unit.get("files") or []})
             _put_classification(connection, canonical, classification, now)
+            from .classification.report import new_pool
+            pool, _ = new_pool(classification, header_info.get('dispositions') or [])
+            if pool in {'header_pending_low_priority','acquisition_unknown'}:
+                _disposition(connection,canonical,pool,'planning',{
+                    'priority':'lowest' if pool=='header_pending_low_priority' else 'header-first',
+                    'reason':'Unresolved acquisition or study-only targeted assertion requires headers'})
+            if base is not None and base['untargeted']==0 and classification['untargeted'].state=='unknown':
+                _disposition(connection,canonical,'untargeted_unresolved','review',{})
             updates = {name: resolution.value for name,resolution in classification.items() if name in columns}
             updates["untargeted"] = {"true": 1, "false": 0}.get(classification["untargeted"].value)
             updates["label"] = unit.get("label") or unit["source_subrecord_id"]
