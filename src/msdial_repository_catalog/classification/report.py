@@ -355,7 +355,8 @@ def build_report(
                                      proposals[parent_id], runs[parent_id])
                     if headers is not None:
                         record['raw_header'] = header_info
-                        pool, reasons = new_pool(classification, header_info.get('dispositions') or [])
+                        pool, reasons = new_pool(classification, [*record['review_dispositions'],
+                                                                 *(header_info.get('dispositions') or [])])
                         record['pool'].update(new=pool, new_out_reasons=reasons)
                     jsonl.write(json.dumps(record, ensure_ascii=False, sort_keys=False) + "\n")
                     tsv.writerow(_tsv_row(record))
@@ -419,7 +420,9 @@ def _record(
 ) -> dict[str, Any]:
     legacy = {name: stored[name] for name in LEGACY_COLUMNS}
     legacy_pool_name = legacy_pool(stored)
-    new_pool_name, out_reasons = new_pool(classification)
+    review_dispositions = ([{'code':'untargeted_unresolved','scope':'review'}]
+                           if stored['untargeted'] == 0 and classification['untargeted'].state == 'unknown' else [])
+    new_pool_name, out_reasons = new_pool(classification, review_dispositions)
     return {
         "unit_id": stored["unit_id"],
         "legacy_parent_unit_id": stored.get("legacy_parent_unit_id", stored["unit_id"]),
@@ -429,6 +432,7 @@ def _record(
         "label": stored["label"],
         "legacy": legacy,
         "classification": {name: classification[name].as_dict() for name in FIELDS},
+        "review_dispositions": review_dispositions,
         "chromatographs": sorted(set(unit_input.chromatographs)),
         "notes": notes,
         "high_resolution": is_high_resolution(classification),

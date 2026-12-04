@@ -43,11 +43,15 @@ study-text-only cases can be low-priority header-pending; observed DDA alone doe
 not override explicit targeting intent. Other eligibility/disposition gates still
 apply, so not all 120 become runnable or header-pending.
 
-There are 382 pool changes against the step-3 source-reparse report. The local
+The local
 acceptance artifacts contain every row's old/new pool, reasons, dispositions and
 classification evidence. No campaign Class approval is copied to changed scope.
 The five unknown intent values and three rejected cross-study bindings remain
 review items.
+
+The report applies the same `untargeted_unresolved` review gate as the schema-4
+builder when a formerly targeted row no longer has evidence that resolves intent.
+Those five rows cannot silently become declared pool entries.
 
 ## Tests
 
