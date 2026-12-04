@@ -37,6 +37,8 @@ def _open_metadata(request, *, timeout):
 def validate_source(kind: str, identifier: str, text: str) -> dict[str, Any]:
     if kind == "mwtab":
         parsed = parse_mwtab(text)
+        if parsed.get('identity_conflicts'):
+            raise SourceValidationError('mwTab response has conflicting identity headers')
         stated = parsed['identity'].get('ANALYSIS_ID')
         legacy = (stated is None and text.startswith('#METABOLOMICS WORKBENCH ')
                   and re.search(r'\bDATATRACK_ID\s*:\s*\d+', text[:2000])
@@ -79,12 +81,14 @@ def parse_mwtab(text: str) -> dict[str, Any]:
                             "additional": "\t".join(cells[4:])})
         elif re.fullmatch(r"(?:CH|MS|SU|ST):[A-Z0-9_]+", key) and len(cells) >= 2:
             fields.setdefault(key, []).append("\t".join(cells[1:]).strip())
-    identity = {}
+    identity, conflicts = {}, {}
     for key in ("ANALYSIS_ID", "STUDY_ID"):
-        match = re.search(rf"\b{key}\s*:\s*(\w+)", text[:2000])
-        if match:
-            identity[key] = match.group(1)
-    return {"identity": identity, "fields": fields, "samples": samples}
+        values = list(dict.fromkeys(re.findall(rf"\b{key}\s*:\s*(\w+)", text[:2000])))
+        if values:
+            identity[key] = values[0]
+        if len(values) > 1:
+            conflicts[key] = values
+    return {"identity": identity, "identity_conflicts": conflicts, "fields": fields, "samples": samples}
 
 
 class SourceStore:
@@ -198,7 +202,12 @@ class SourceStore:
             if re.fullmatch(r"AN\d+", identifier):
                 record = read("mwtab", identifier)
                 if record:
-                    sources["mwtab"][identifier] = record
+                    response_study = parse_mwtab(record['text'])['identity'].get('STUDY_ID')
+                    if response_study and response_study != payload.get('accession'):
+                        errors.append({'kind': 'mwtab', 'identifier': identifier,
+                            'error': 'mwTab study ID differs from the requesting study: ' + response_study})
+                    else:
+                        sources["mwtab"][identifier] = record
         accession = str(payload.get("accession") or "")
         if re.fullmatch(r"ST\d+", accession):
             for kind in ("summary", "detail"):
