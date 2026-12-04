@@ -49,17 +49,22 @@ def file_role(name):
         return 'auxiliary', False
     if leaf.endswith('.mzml'):
         return 'converted', True
-    if leaf.endswith(('.mzxml','.mzdata.xml')):
+    if leaf.endswith(('.mzxml','.mzdata','.mzdata.xml')):
         return 'converted_unsupported', False
     if leaf.endswith(('.mdpeak','.mdscan','.mdalign','.mdmsp','.mztab','.mztabm','.mgf','.msp','.csv','.xlsx','.xls')):
         return 'results', False
     if leaf.endswith(('.pdf','.doc','.docx','.ppt','.pptx','.html','.htm','.txt','.md')):
         return 'documentation', False
     if leaf.endswith(('.zip','.tar','.tar.gz','.tgz','.7z','.rar')):
+        inner=re.sub(r'\.(?:tar\.gz|zip|tar|tgz|7z|rar)$','',leaf)
+        if inner.endswith(('.csv','.xlsx','.xls','.mdpeak','.mdscan','.mdalign','.mztab','.mgf','.msp')):
+            return 'results',False
+        if inner.endswith(('.pdf','.doc','.docx','.ppt','.pptx','.txt','.md')):
+            return 'documentation',False
         words = re.sub(r'[^a-z0-9]+',' ',leaf)
         if re.search(r'\b(?:raw(?:data)?|mzml|mzxml|wiff2?)\b',words):
             return 'archive_unknown',False
-        if re.search(r'\b(?:documentation|readme|protocol|manual|methods?|resources?|supplements?|reports?)\b',words):
+        if re.search(r'\b(?:documentation|documents?|readme|protocols?|manual|methods?|resources?|supplements?|reports?|sample metadata|sample info|manifests?)\b',words):
             return 'documentation', False
         if re.search(r'\b(?:results?|processed|annotations?|tables?|figures?|normalized|matrix|quantification)\b',words):
             return 'results', False

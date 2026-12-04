@@ -171,6 +171,13 @@ class FileMemberTests(unittest.TestCase):
             self.assertEqual(result['file_twin'],2)
             self.assertEqual((root/'first.sqlite').read_bytes(),before)
 
+    def test_explicit_document_and_packed_table_names_are_not_raw(self):
+        for name,role in [('Supplemental_Documents.zip','documentation'),('SUPPLEMENTARY.xlsx.zip','results'),
+                          ('sample_metadata.zip','documentation'),('sample.mzData','converted_unsupported')]:
+            self.assertEqual(file_role(name),(role,False))
+        self.assertEqual(file_role('Method_1_Raw.zip')[0],'archive_unknown')
+        self.assertEqual(file_role('Supplemental_data.zip')[0],'archive_unknown')
+
     def test_verified_header_members_do_not_promote_unmapped_declarations(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
