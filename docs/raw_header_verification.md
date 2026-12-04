@@ -7,7 +7,7 @@ retry used a separate store, with no more than one request start per second.
 ## Frozen input and observations
 
 - 5,601 studies, 9,890 projected analysis rows across the four adapters.
-- 763 unique metadata workspaces; 39,679 deduplicated preflight observations,
+- 763 indexed metadata workspaces (737 have attributed observations); 39,679 deduplicated preflight observations,
   29,915 file identities, and 9,040 curated attribution rows.
 - 4,592 observations have no attributable repository object and cannot decide a
   unit merely because they were found in its workspace.
@@ -43,7 +43,7 @@ study-text-only cases can be low-priority header-pending; observed DDA alone doe
 not override explicit targeting intent. Other eligibility/disposition gates still
 apply, so not all 120 become runnable or header-pending.
 
-The local
+There are 407 pool transitions against the step-3 source-reparse report. The local
 acceptance artifacts contain every row's old/new pool, reasons, dispositions and
 classification evidence. No campaign Class approval is copied to changed scope.
 The five unknown intent values and three rejected cross-study bindings remain
@@ -62,5 +62,13 @@ live WAL read-only snapshots, archived ledgers, weak confidence, partial coverag
 curated file selection, ambiguous/shared objects, split scopes, targeting intent,
 switching polarity, retries and path-separator normalization.
 
-New schema-4 output and dependent/ledger reference validation are recorded in the
-build validation JSON. No cutover or campaign-consumer change is included here.
+The NEW schema-4 file is 5,897,568,256 bytes. It embeds 16,396 source documents
+(16,367 valid, 29 rejected), 39,679 observations, 168 reconciliation events and
+611 historical campaign outcomes. All 5,601 studies were projected with no
+reparse exceptions. Missing mwTabs remain explicit, not invented evidence.
+
+All 789 dependent IDs resolve. The live stage4 snapshot's 256 rows / 235 distinct
+Catalog IDs and stage4b snapshot's 241 rows / 229 distinct IDs also all resolve.
+Foreign-key violations: zero; `PRAGMA quick_check`: `ok`. These counts are read-only
+snapshots, not a lock or guarantee about later campaign writes. No cutover or
+campaign-consumer change is included here.
