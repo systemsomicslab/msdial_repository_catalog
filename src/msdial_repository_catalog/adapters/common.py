@@ -72,7 +72,7 @@ def assay_rows(payload: Any) -> list[dict[str, Any]]:
         return [row for row in rows if isinstance(row, dict)]
     text = str(payload or "")
     lines = [line for line in text.splitlines() if line.strip()]
-    return [dict(row) for row in csv.DictReader(lines, delimiter="\t")] if lines else []
+    return parse_sdrf('\n'.join(lines)) if lines else []
 
 
 def parse_sdrf(text: str) -> list[dict[str, str]]:

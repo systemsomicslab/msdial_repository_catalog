@@ -172,7 +172,7 @@ def read_projected_unit(connection, unit_id):
     return unit
 
 
-def _project_studies(connection, store, progress, headers=None):
+def _project_studies(connection, store, progress, headers=None, members=None):
     from .adapters import native_adapter
 
     now = datetime.now(timezone.utc).isoformat()
@@ -208,6 +208,11 @@ def _project_studies(connection, store, progress, headers=None):
         written = set()
         for unit in units:
             canonical = canonical_unit_id(study["repository"], study["accession"], unit)
+            member_info={}
+            if members is not None:
+                from .file_members import put_unit_members, scope_names
+                member_info=members.describe_unit(study['repository'],study['accession'],unit)
+                unit={**unit,**member_info}
             lineage = []
             for alias, old in old_units:
                 original = next((o for o in originals if o.get("source_subrecord_id") == old["source_subrecord_id"]), None)
@@ -244,6 +249,15 @@ def _project_studies(connection, store, progress, headers=None):
                     "instrument": unit.get("instrument", ""), "samples": [{"attributes": r} for r in inputs.rows],
                     "files": unit.get("files") or []})
             _put_classification(connection, canonical, classification, now)
+            if members is not None:
+                put_unit_members(connection,members,study['repository'],study['accession'],canonical,unit)
+                old_scope=set().union(*(scope_names(original) for original in originals
+                                       if unit in matching_units(original,[unit],study['repository'])))
+                new_scope=scope_names(unit)
+                if old_scope!=new_scope:
+                    _disposition(connection,canonical,'scope_changed_after_member_reconciliation','review',{
+                        'old_members':sorted(old_scope),'current_members':sorted(new_scope),
+                        'class_decision_required':True,'authorization':'No inherited approval for changed membership'})
             from .classification.report import new_pool
             pool, _ = new_pool(classification, header_info.get('dispositions') or [])
             if pool in {'header_pending_low_priority','acquisition_unknown'}:
@@ -348,7 +362,7 @@ def validate_references(connection, *, dependent_lists=(), ledgers=()):
     return result
 
 
-def build_schema4(database, source_store, output_database, report_directory, *, dependent_lists=(), ledgers=(), header_store=None, progress: Callable[[str], None] | None = None):
+def build_schema4(database, source_store, output_database, report_directory, *, dependent_lists=(), ledgers=(), header_store=None, member_store=None, progress: Callable[[str], None] | None = None):
     source = Path(database).resolve()
     output = Path(output_database).resolve()
     if source == output or output.exists():
@@ -364,6 +378,8 @@ def build_schema4(database, source_store, output_database, report_directory, *, 
     store = SourceStore(source_store)
     from .raw_headers import HeaderStore, import_headers
     headers = HeaderStore(header_store) if header_store is not None else None
+    from .file_members import MemberStore, import_members
+    members=MemberStore(member_store) if member_store is not None else None
     source_lock = store.collection_lock()
     locked = False
     try:
@@ -378,7 +394,9 @@ def build_schema4(database, source_store, output_database, report_directory, *, 
         locked = True
         sources = _import_sources(destination, store)
         header_import = import_headers(destination, headers) if headers is not None else {}
-        projection = _project_studies(destination, store, progress, headers)
+        if members is not None:
+            import_members(destination,members)
+        projection = _project_studies(destination, store, progress, headers, members)
         references = validate_references(destination, dependent_lists=dependent_lists, ledgers=ledgers)
         foreign_keys = [tuple(r) for r in destination.execute('PRAGMA foreign_key_check')]
         check = destination.execute('PRAGMA quick_check').fetchone()[0]
@@ -414,6 +432,8 @@ def build_schema4(database, source_store, output_database, report_directory, *, 
         destination.close()
         if headers is not None:
             headers.close()
+        if members is not None:
+            members.close()
         if locked:
             source_lock.__exit__(None, None, None)
         if stage.exists():

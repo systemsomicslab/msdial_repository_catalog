@@ -264,6 +264,7 @@ def build_report(
     progress: Any = None,
     source_store: str | Path | None = None,
     header_store: str | Path | None = None,
+    member_store: str | Path | None = None,
 ) -> dict[str, Any]:
     """Classify every unit of a Catalog database read-only and write the report files."""
     started = datetime.now(timezone.utc)
@@ -272,6 +273,10 @@ def build_report(
     sources = SourceStore(source_store) if source_store is not None else None
     from ..raw_headers import HeaderStore
     headers = HeaderStore(header_store) if header_store is not None else None
+    from ..file_members import MemberStore, scope_names
+    members = MemberStore(member_store) if member_store is not None else None
+    membership_changes=[]
+    download_objects={name:{} for name in ('declared','role_filtered','raw_preferred_declared_pairs')}
     output = Path(output_directory)
     output.mkdir(parents=True, exist_ok=True)
     connection = open_read_only(database)
@@ -357,6 +362,34 @@ def build_report(
                         record['raw_header'] = header_info
                         pool, reasons = new_pool(classification, header_info.get('dispositions') or [])
                         record['pool'].update(new=pool, new_out_reasons=reasons)
+                    if members is not None and payload_unit is not None:
+                        profile=members.describe_unit(study['repository'],study['accession'],payload_unit)
+                        legacy_unit=next((u for u in stored_units if u['unit_id']==parent_id),stored)
+                        old_units=[u for u in original_payload.get('analysis_units') or []
+                                   if u.get('source_subrecord_id')==legacy_unit['source_subrecord_id']]
+                        old_files={(str(f.get('name') or f.get('path') or ''),str(f.get('role') or 'raw'))
+                                   for u in old_units for f in u.get('files') or []}
+                        new_files={(str(f.get('name') or f.get('path') or ''),str(f.get('role') or 'raw'))
+                                   for f in profile['files']}
+                        old_scope=set().union(*(scope_names(u) for u in old_units))
+                        info={'old_files':sorted(old_files),'new_files':sorted(new_files),
+                              'changed':old_files!=new_files,'class_decision_required':old_scope!=scope_names(payload_unit),
+                              **profile}
+                        record['membership']=info
+                        for category,objects in profile['download'].items():
+                            if category in download_objects:
+                                for url,size in objects.items():
+                                    key=study['repository']+'|'+study['accession']+'|'+url
+                                    download_objects[category][key]=max(download_objects[category].get(key,0),size)
+                        if info['changed']:
+                            membership_changes.append({'repository':study['repository'],'accession':study['accession'],
+                                'unit_id':record['unit_id'],'legacy_parent_unit_id':parent_id,
+                                'class_decision_required':info['class_decision_required'],
+                                'old_files':json.dumps(info['old_files'],ensure_ascii=False),
+                                'new_files':json.dumps(info['new_files'],ensure_ascii=False),
+                                'evidence':json.dumps([{'name':f.get('name'),
+                                    'source_field':f.get('source_field'),'rule':f.get('membership_rule'),
+                                    'role_evidence':f.get('role_evidence')} for f in profile['files']],ensure_ascii=False)})
                     jsonl.write(json.dumps(record, ensure_ascii=False, sort_keys=False) + "\n")
                     tsv.writerow(_tsv_row(record))
                     change = _pool_change(record)
@@ -364,6 +397,18 @@ def build_report(
                         pool_tsv.writerow(_pool_row(change, record))
                     summary.add(record, classification, unit_files)
         result = summary.result()
+        if members is not None:
+            fields=['repository','accession','unit_id','legacy_parent_unit_id','class_decision_required','old_files','new_files','evidence']
+            with (output/'membership_changes.tsv').open('w',encoding='utf-8',newline='') as handle:
+                writer=csv.DictWriter(handle,fields,delimiter='\t',lineterminator='\n')
+                writer.writeheader()
+                writer.writerows(membership_changes)
+            result['file_membership']={'changed_rows':len(membership_changes),
+                'class_decision_required':sum(r['class_decision_required'] for r in membership_changes),
+                'download_scenarios':{category:{'unique_objects':len(objects),'known_bytes':sum(objects.values()),
+                                     'unknown_size_objects':sum(size==0 for size in objects.values())}
+                                      for category,objects in download_objects.items()},
+                'note':'Estimates, not downloads. Role-filtered keeps all eligible encodings; raw-preferred uses only repository-declared assay-row pairs. Same-stem candidates do not claim savings.'}
         if sources is not None:
             result["workbench_acquisition"]["note"] = (
                 "Verified external sources were read where cached; missing sources remain "
@@ -378,6 +423,7 @@ def build_report(
             "database_schema_version": schema,
             "source_store": str(Path(source_store).resolve()) if source_store is not None else None,
             "header_store": str(Path(header_store).resolve()) if header_store is not None else None,
+            "member_store": str(Path(member_store).resolve()) if member_store is not None else None,
             "opened": "read-only (sqlite URI mode=ro, PRAGMA query_only=ON); no row written, campaign lock not taken",
             "repositories": selected or "all",
             "study_count": len(studies),
@@ -400,6 +446,8 @@ def build_report(
         connection.close()
         if headers is not None:
             headers.close()
+        if members is not None:
+            members.close()
 
 
 def _code_version() -> str:

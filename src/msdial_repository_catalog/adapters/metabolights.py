@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import re
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -139,28 +140,48 @@ class MetaboLightsAdapter:
         }
 
 
+def spectral_files(row: dict[str, Any]) -> list[dict[str, str]]:
+    """Keep every spectral column, including numbered duplicates and list-valued cells."""
+    result=[]
+    pattern=re.compile(r'^(?:raw spectral data file|derived spectral data file|raw data file)(?:\s*(?:\[\d+\]|\(\d+\)|\.\d+|\d+))?$',re.I)
+    for key,value in row.items():
+        if not pattern.fullmatch(re.sub(r'[_-]+',' ',str(key).strip())):
+            continue
+        values=value if isinstance(value,list) else [value]
+        for item in values:
+            for name in re.split(r'\s*[;|]\s*',metadata_scalar(item)):
+                if name.strip():
+                    result.append({'name':name.strip(),'source_field':str(key)})
+    return result
+
+
 def _files(
     accession: str, rows: list[dict[str, Any]], index: dict[str, int], root: str
 ) -> list[dict[str, Any]]:
     selected: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        for field in ("Raw Spectral Data File", "Derived Spectral Data File", "Raw Data File"):
-            value = metadata_scalar(row.get(field))
-            if not value:
-                continue
+    from ..file_members import file_role
+    for row_index,row in enumerate(rows):
+        for reference in spectral_files(row):
+            value = reference['name']
             normalized = value.replace("\\", "/").lstrip("/")
             if not normalized.upper().startswith("FILES/"):
                 normalized = "FILES/" + normalized
             relative = normalized[6:]
             lower = relative.casefold()
-            role = "converted" if lower.endswith((".mzml", ".mzxml", ".mzdata.xml")) else "raw"
+            role,supported = file_role(relative)
+            parsed=urllib.parse.urlsplit(value)
+            url=value if parsed.scheme in {'http','https','ftp'} else f"{root}/{accession}/" + urllib.parse.quote(normalized, safe="/")
             selected.setdefault(
                 lower,
                 {
                     "name": value,
                     "size_bytes": index.get(relative, index.get(Path(relative).name, 0)),
-                    "url": f"{root}/{accession}/" + urllib.parse.quote(normalized, safe="/"),
+                    "url": url,
                     "role": role,
+                    "supported": supported,
+                    "source_field": reference['source_field'],
+                    "assay_row": row_index,
+                    "membership_rule": 'metabolights.all_spectral_columns',
                 },
             )
     return sorted(selected.values(), key=lambda item: item["name"].casefold())
@@ -169,12 +190,18 @@ def _files(
 def _samples(rows: list[dict[str, Any]], materials: dict[str, dict[str, str]]) -> list[dict[str, Any]]:
     result = []
     for index, row in enumerate(rows, start=1):
-        raw_file = first_matching_value(row, ("raw spectral data file", "derived spectral data file", "raw data file"))
+        references=spectral_files(row)
+        from ..file_members import file_role
+        preferred=sorted(references,key=lambda item:{'raw':0,'converted':1,'converted_unsupported':2}.get(file_role(item['name'])[0],3))
+        raw_file = preferred[0]['name'] if preferred else ''
         sample_id = first_matching_value(row, ("sample name", "source name", "sample identifier")) or Path(raw_file.replace("\\", "/")).stem or f"sample_{index}"
         source_name = first_matching_value(row, ("source name",)) or sample_id
         values = dict(materials.get(sample_id.casefold(), {}))
         values.update(materials.get(source_name.casefold(), {}))
+        spectral_fields={reference['source_field'] for reference in references}
         for key, value in row.items():
+            if key in spectral_fields:
+                continue
             if str(key).strip().casefold() in {
                 "raw spectral data file", "derived spectral data file", "raw data file", "sample name", "source name"
             }:
@@ -182,7 +209,9 @@ def _samples(rows: list[dict[str, Any]], materials: dict[str, dict[str, str]]) -
             text = metadata_scalar(value)
             if text:
                 values[display_field_name(key)] = text
-        result.append({"sample_id": sample_id, "source_name": source_name, "raw_file": raw_file, "values": values})
+        result.append({"sample_id": sample_id, "source_name": source_name, "raw_file": raw_file, "values": values,
+                       "spectral_files":list(dict.fromkeys(item['name'] for item in references)),
+                       "spectral_file_columns":references})
     return result
 
 
