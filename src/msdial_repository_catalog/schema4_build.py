@@ -1,0 +1,392 @@
+"""Build and validate a new schema-4 file. Never migrates an existing file in place."""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import os
+import sqlite3
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from .classification.engine import classify
+from .classification.evidence import RULE_VERSION
+from .classification.manual import override_evidence
+from .classification.report import _payload, classify_unit, open_read_only
+from .offline_reparse import matching_units, member_names
+from .stored_sources import SourceStore, SourceValidationError, _atomic, source_url, validate_source
+from .unit_identity import canonical_json, canonical_unit_id, migrate_identity, resolve_unit_id
+
+
+SCHEMA4_SQL = """
+CREATE INDEX idx_unit_alias_study ON unit_alias(json_extract(legacy_unit_json,'$.study_id'));
+CREATE TABLE schema4_build_info(key TEXT PRIMARY KEY,value_json TEXT NOT NULL);
+CREATE TABLE document_blob(sha256 TEXT PRIMARY KEY,payload BLOB NOT NULL);
+CREATE TABLE source_document(
+    url TEXT NOT NULL,sha256 TEXT NOT NULL REFERENCES document_blob(sha256),
+    kind TEXT NOT NULL,identifier TEXT NOT NULL,retrieved_at TEXT NOT NULL,
+    receipt_json TEXT NOT NULL, PRIMARY KEY(url,sha256)
+);
+CREATE TABLE unit_field_evidence(
+    evidence_id TEXT PRIMARY KEY,unit_id TEXT NOT NULL REFERENCES analysis_unit(unit_id),
+    field TEXT NOT NULL,level TEXT NOT NULL,source TEXT NOT NULL,source_field TEXT NOT NULL,
+    raw_value TEXT NOT NULL,canonical_value TEXT,rule_id TEXT NOT NULL,rule_version TEXT NOT NULL,
+    details_json TEXT NOT NULL
+);
+CREATE TABLE unit_classification(
+    unit_id TEXT NOT NULL REFERENCES analysis_unit(unit_id),field TEXT NOT NULL,
+    value TEXT NOT NULL,level TEXT,state TEXT NOT NULL,rule_version TEXT NOT NULL,
+    candidates_json TEXT NOT NULL,conflicts_json TEXT NOT NULL,evidence_ids_json TEXT NOT NULL,
+    resolved_at TEXT NOT NULL, PRIMARY KEY(unit_id,field)
+);
+CREATE TABLE unit_projection(
+    unit_id TEXT PRIMARY KEY REFERENCES analysis_unit(unit_id),
+    source_hash TEXT NOT NULL REFERENCES source_blob(source_hash)
+);
+CREATE TABLE unit_disposition(
+    unit_id TEXT NOT NULL REFERENCES analysis_unit(unit_id),code TEXT NOT NULL,
+    scope TEXT NOT NULL,details_json TEXT NOT NULL,PRIMARY KEY(unit_id,code)
+);
+CREATE INDEX idx_classified_value ON unit_classification(field,value,state);
+"""
+
+
+class EmbeddedSourceStore:
+    """Read imported responses without the external folder or network access."""
+
+    def __init__(self, connection):
+        self.connection = connection
+
+    def read_raw(self, kind, identifier):
+        row = self.connection.execute(
+            "SELECT d.receipt_json,b.payload FROM source_document d JOIN document_blob b USING(sha256) WHERE d.url=?",
+            (source_url(kind, identifier),)).fetchone()
+        if row is None:
+            return None
+        receipt = json.loads(row[0])
+        data = gzip.decompress(row[1])
+        if hashlib.sha256(data).hexdigest() != receipt['sha256']:
+            raise ValueError('Embedded source hash mismatch')
+        return {**receipt, 'text': data.decode('utf-8-sig')}
+
+    def read(self, kind, identifier):
+        record = self.read_raw(kind, identifier)
+        if record is not None:
+            validate_source(kind, identifier, record['text'])
+        return record
+
+    overlay = SourceStore.overlay
+
+
+def _disposition(connection, unit_id, code, scope, detail):
+    connection.execute("INSERT OR REPLACE INTO unit_disposition VALUES(?,?,?,?)",
+                       (unit_id, code, scope, canonical_json(detail)))
+
+
+def _import_sources(connection, store):
+    count = 0
+    invalid = 0
+    hashes = []
+    for path in sorted((store.root / "receipts").glob("*.json")):
+        receipt = json.loads(path.read_text(encoding="utf-8"))
+        record = store.read_raw(receipt["kind"], receipt["identifier"])
+        if record is None:
+            raise ValueError("A receipt disappeared during build")
+        try:
+            record = store.read(receipt['kind'], receipt['identifier'])
+            record['current_validation_error'] = None
+        except SourceValidationError as error:
+            record['current_validation_error'] = str(error)
+            invalid += 1
+        compressed = (store.root / "objects" / (record["sha256"] + ".gz")).read_bytes()
+        connection.execute("INSERT OR IGNORE INTO document_blob VALUES(?,?)", (record["sha256"], compressed))
+        connection.execute("INSERT INTO source_document VALUES(?,?,?,?,?,?)",
+            (record["url"], record["sha256"], record["kind"], record["identifier"], record["retrieved_at"],
+             canonical_json({k: v for k, v in record.items() if k != "text"})))
+        hashes.append((record["url"], record["sha256"]))
+        count += 1
+    return {"documents": count, "valid_documents": count-invalid, "invalid_documents": invalid,
+            "source_manifest_sha256": hashlib.sha256(canonical_json(hashes).encode()).hexdigest()}
+
+
+def _manual_evidence(connection, unit_id):
+    rows = connection.execute("SELECT * FROM manual_override WHERE entity_id=? AND status='active' AND LOWER(entity_type) IN ('unit','analysis_unit','analysisunit')", (unit_id,))
+    result, unmapped = override_evidence(rows)
+    for identifier in unmapped:
+        _disposition(connection, unit_id, "unmapped_manual_override", "review", {"override_id": identifier})
+    return result
+
+
+def _put_classification(connection, unit_id, classification, now):
+    connection.execute("DELETE FROM unit_classification WHERE unit_id=?", (unit_id,))
+    connection.execute("DELETE FROM unit_field_evidence WHERE unit_id=?", (unit_id,))
+    for field, resolution in classification.items():
+        ids = []
+        for evidence in resolution.evidence:
+            item = evidence.as_dict()
+            identifier = hashlib.sha256(canonical_json([unit_id, item]).encode()).hexdigest()
+            connection.execute("INSERT OR IGNORE INTO unit_field_evidence VALUES(?,?,?,?,?,?,?,?,?,?,?)", (
+                identifier, unit_id, field, evidence.level, evidence.source, evidence.source_field,
+                evidence.raw_value, evidence.canonical_value, evidence.rule_id, evidence.rule_version, canonical_json(item)))
+            ids.append(identifier)
+        connection.execute("INSERT INTO unit_classification VALUES(?,?,?,?,?,?,?,?,?,?)", (
+            unit_id, field, resolution.value, resolution.level, resolution.state, RULE_VERSION,
+            canonical_json(resolution.candidates), canonical_json(resolution.conflicts), canonical_json(ids), now))
+    if any(v.state == "contested" for v in classification.values()):
+        _disposition(connection, unit_id, "contested", "review", {"fields": [k for k,v in classification.items() if v.state == "contested"]})
+
+
+def _put_projection(connection, unit_id, unit, now):
+    # Scientific raw factor records remain in the hashed mwTab; avoid storing them twice.
+    projected = {k: v for k, v in unit.items() if k != "classification"}
+    projected["sample_metadata"] = [{k: v for k,v in sample.items() if k != "factor_records"}
+                                    for sample in unit.get("sample_metadata") or []]
+    data = canonical_json(projected).encode()
+    digest = hashlib.sha256(data).hexdigest()
+    compressed = gzip.compress(data, mtime=0)
+    connection.execute("INSERT OR IGNORE INTO source_blob VALUES(?,?,?,?,?,?)",
+                       (digest, "gzip-json-v1", compressed, len(data), len(compressed), now))
+    connection.execute("INSERT OR REPLACE INTO unit_projection VALUES(?,?)", (unit_id, digest))
+
+
+def read_projected_unit(connection, unit_id):
+    """Schema-4 consumers use current projection, not a legacy parent's frozen sample scope."""
+    resolved = resolve_unit_id(connection, unit_id)
+    row = connection.execute("SELECT b.payload FROM unit_projection p JOIN source_blob b ON b.source_hash=p.source_hash WHERE p.unit_id=?", (resolved,)).fetchone()
+    if row is None:
+        raise KeyError(f"No current projection for {resolved}; inspect its dispositions")
+    unit = json.loads(gzip.decompress(row[0]).decode())
+    unit["unit_id"] = resolved
+    unit["classification"] = {r["field"]: dict(r) for r in connection.execute("SELECT * FROM unit_classification WHERE unit_id=?", (resolved,))}
+    unit["dispositions"] = [dict(r) for r in connection.execute("SELECT * FROM unit_disposition WHERE unit_id=?", (resolved,))]
+    return unit
+
+
+def _project_studies(connection, store, progress):
+    from .adapters import native_adapter
+
+    now = datetime.now(timezone.utc).isoformat()
+    stats = {"studies": 0, "projections": 0, "missing_mwtab_units": 0, "reparse_failures": []}
+    columns = [r[1] for r in connection.execute("PRAGMA table_info(analysis_unit)")]
+    studies = list(connection.execute("SELECT * FROM study ORDER BY repository,accession"))
+    for study in studies:
+        if progress:
+            progress(f"Projecting {study['repository']} {study['accession']}")
+        payload = store.overlay(_payload(connection, study["study_id"]))
+        originals = payload.get("analysis_units") or []
+        try:
+            units = native_adapter(study["repository"]).reparse_units(payload)
+            if units is None:
+                raise ValueError("Stored source payload cannot be reparsed")
+        except Exception as error:
+            stats["reparse_failures"].append({"repository": study["repository"], "accession": study["accession"], "error": str(error)})
+            units = originals
+        coalesced = {}
+        for unit in units:
+            key = canonical_unit_id(study["repository"], study["accession"], unit)
+            if key in coalesced:
+                existing = coalesced[key]
+                existing['sample_metadata'] = [*existing.get('sample_metadata', []), *unit.get('sample_metadata', [])]
+                existing['files'] = [*existing.get('files', []), *unit.get('files', [])]
+                existing['identity_scope_conflict'] = True
+            else:
+                coalesced[key] = dict(unit)
+        units = list(coalesced.values())
+        view = {**payload, "analysis_units": units}
+        old_aliases = list(connection.execute("SELECT * FROM unit_alias WHERE json_extract(legacy_unit_json,'$.study_id')=?", (study["study_id"],)))
+        old_units = [(row, json.loads(row["legacy_unit_json"])) for row in old_aliases]
+        written = set()
+        for unit in units:
+            canonical = canonical_unit_id(study["repository"], study["accession"], unit)
+            lineage = []
+            for alias, old in old_units:
+                original = next((o for o in originals if o.get("source_subrecord_id") == old["source_subrecord_id"]), None)
+                if original and unit in matching_units(original, [unit], study["repository"]):
+                    lineage.append(alias["canonical_unit_id"])
+            if canonical in written:
+                raise ValueError("Reparse emitted duplicate canonical units; refusing to choose one")
+            written.add(canonical)
+            base = connection.execute("SELECT * FROM analysis_unit WHERE unit_id=?", (canonical,)).fetchone()
+            if base is None:
+                seed = {name: "" for name in columns}
+                seed.update({"unit_id": canonical, "study_id": study["study_id"],
+                    "source_subrecord_id": unit["source_subrecord_id"], "signature": "identity-v2:" + canonical,
+                    "untargeted": None, "review_status": "unreviewed", "warnings_json": "[]"})
+                connection.execute(f"INSERT INTO analysis_unit({','.join(columns)}) VALUES({','.join('?' for _ in columns)})", [seed[k] for k in columns])
+            if unit.get('identity_scope_conflict'):
+                _disposition(connection, canonical, 'duplicate_member_scope', 'review', {
+                    'reason': 'Different technical groups refer to the same member set; no group was discarded'})
+            for parent in set(lineage) - {canonical}:
+                connection.execute("INSERT OR IGNORE INTO unit_lineage VALUES(?,?,?)", (parent, canonical, "source-reparse"))
+                _disposition(connection, parent, "superseded_by_subunits", "current-projection", {"child": canonical})
+            classification, inputs, _ = classify_unit(study["repository"], view, unit, payload_unit=unit)
+            manual = _manual_evidence(connection, canonical)
+            if manual:
+                classification = classify(inputs.evidence.items() + manual, ion_mobility_view={
+                    "instrument": unit.get("instrument", ""), "samples": [{"attributes": r} for r in inputs.rows],
+                    "files": unit.get("files") or []})
+            _put_classification(connection, canonical, classification, now)
+            updates = {name: resolution.value for name,resolution in classification.items() if name in columns}
+            updates["untargeted"] = {"true": 1, "false": 0}.get(classification["untargeted"].value)
+            updates["label"] = unit.get("label") or unit["source_subrecord_id"]
+            projection_fields = {name: value.value for name, value in classification.items()}
+            projection_fields['untargeted'] = {"true": True, "false": False}.get(classification['untargeted'].value)
+            _put_projection(connection, canonical, {**unit, **projection_fields}, now)
+            if any(x.state == "contested" for x in classification.values()):
+                updates["review_status"] = "needs_review"
+            connection.execute("UPDATE analysis_unit SET " + ",".join(k+"=?" for k in updates) + " WHERE unit_id=?", [*updates.values(), canonical])
+            if not member_names(unit):
+                _disposition(connection, canonical, "empty_members", "execution", {})
+            if unit.get("reparse_status") in {"mwtab_not_stored", "no_mwtab_samples"}:
+                stats["missing_mwtab_units"] += 1
+                _disposition(connection, canonical, unit["reparse_status"], "review", {})
+            for parent in set(lineage) & {canonical}:
+                old_members = {r[0].replace('\\', '/') for r in connection.execute("SELECT raw_file FROM sample WHERE unit_id=?", (parent,)) if r[0]}
+                if old_members != member_names(unit):
+                    _disposition(connection, canonical, "scope_changed_after_reparse", "review", {
+                        "old_members": len(old_members), "current_members": len(member_names(unit)),
+                        "class_authorization": "original proposal scopes only"})
+            stats["projections"] += 1
+        for alias, old in old_units:
+            if alias["canonical_unit_id"] not in written:
+                _disposition(connection, alias["canonical_unit_id"], "legacy_scope_only", "current-projection", {})
+        summary = (payload.get("repository_metadata") or {}).get("stored_sources", {}).get("summary")
+        if summary and summary.get("license", {}).get("license"):
+            connection.execute("UPDATE study SET license=? WHERE study_id=?", (summary["license"]["license"], study["study_id"]))
+        stats["studies"] += 1
+    return stats
+
+
+def _dependent_ids(path):
+    value = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    ids = set()
+    def visit(v):
+        if isinstance(v, str):
+            if len(v) == 20 and all(c in '0123456789abcdef' for c in v):
+                ids.add(v)
+        elif isinstance(v, list):
+            for item in v:
+                visit(item)
+        elif isinstance(v, dict):
+            for item in v.values():
+                visit(item)
+    visit(value)
+    return ids
+
+
+def _ledger_ids(path):
+    path = Path(path).resolve()
+    before = path.stat()
+    connection = open_read_only(path)
+    immutable = False
+    try:
+        try:
+            connection.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
+        except sqlite3.OperationalError:
+            connection.close()
+            # A closed, checkpointed WAL-mode file may have no sidecars; don't create them.
+            if Path(str(path) + '-wal').exists():
+                raise
+            connection = sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True)
+            connection.execute('PRAGMA query_only=ON')
+            immutable = True
+        columns = {r[1] for r in connection.execute('PRAGMA table_info("unit")')}
+        column = 'catalog_unit_id' if 'catalog_unit_id' in columns else 'unit_id'
+        if column not in columns:
+            raise ValueError('Ledger has no Catalog unit ID column')
+        values = [r[0] for r in connection.execute(f'SELECT "{column}" FROM "unit"')]
+        after = path.stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise ValueError('Ledger changed while reading; repeat validation')
+        if immutable and Path(str(path) + '-wal').exists():
+            raise ValueError('Ledger writer started while reading; repeat validation')
+        return set(str(v) for v in values if v), len(values)
+    finally:
+        connection.close()
+
+
+def validate_references(connection, *, dependent_lists=(), ledgers=()):
+    result: dict[str, Any] = {"dependent_lists": [], "ledgers": [], "unresolved": []}
+    for category, paths in (("dependent_lists", dependent_lists), ("ledgers", ledgers)):
+        for path in paths:
+            ids, rows = (_ledger_ids(path) if category == 'ledgers' else (_dependent_ids(path), None))
+            missing = []
+            for identifier in sorted(ids):
+                try:
+                    resolve_unit_id(connection, identifier)
+                except KeyError:
+                    missing.append(identifier)
+            result[category].append({"path": str(path), "rows": rows, "distinct_ids": len(ids),
+                                     "resolved": len(ids)-len(missing), "unresolved": missing})
+            result['unresolved'].extend(missing)
+    return result
+
+
+def build_schema4(database, source_store, output_database, report_directory, *, dependent_lists=(), ledgers=(), progress: Callable[[str], None] | None = None):
+    source = Path(database).resolve()
+    output = Path(output_database).resolve()
+    if source == output or output.exists():
+        raise FileExistsError('Schema 4 requires a NEW output file; no existing file may be replaced')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    report = Path(report_directory)
+    report.mkdir(parents=True, exist_ok=True)
+    fd, stage_name = tempfile.mkstemp(prefix='.schema4-', suffix='.sqlite', dir=output.parent)
+    os.close(fd)
+    stage = Path(stage_name)
+    source_connection = open_read_only(source)
+    destination = sqlite3.connect(stage)
+    store = SourceStore(source_store)
+    source_lock = store.collection_lock()
+    locked = False
+    try:
+        source_connection.execute('BEGIN')
+        source_connection.execute('SELECT COUNT(*) FROM schema_info').fetchone()
+        source_connection.backup(destination, pages=4096, sleep=0.05)
+        source_connection.close()
+        destination.execute('PRAGMA journal_mode=DELETE')
+        migration = migrate_identity(destination)
+        destination.executescript(SCHEMA4_SQL)
+        source_lock.__enter__()
+        locked = True
+        sources = _import_sources(destination, store)
+        projection = _project_studies(destination, store, progress)
+        references = validate_references(destination, dependent_lists=dependent_lists, ledgers=ledgers)
+        foreign_keys = [tuple(r) for r in destination.execute('PRAGMA foreign_key_check')]
+        check = destination.execute('PRAGMA quick_check').fetchone()[0]
+        validation = {"migration": migration, "sources": sources, "projection": projection,
+            "references": references, "foreign_key_violations": foreign_keys, "quick_check": check,
+            "published": False, "cutover_performed": False}
+        _atomic(report/'validation.json', json.dumps(validation, ensure_ascii=False, indent=2).encode())
+        if references['unresolved'] or foreign_keys or check != 'ok':
+            raise ValueError('Schema-4 validation failed; no output database published')
+        now = datetime.now(timezone.utc).isoformat()
+        for key, value in {'created_at': now, 'input_schema': 3, 'output_schema': 4,
+                           'source_database': str(source), 'source_manifest': sources}.items():
+            destination.execute('INSERT INTO schema4_build_info VALUES(?,?)', (key, canonical_json(value)))
+        destination.execute('UPDATE schema_info SET version=4')
+        destination.commit()
+        destination.close()
+        # Windows rename refuses to replace an existing destination. POSIX link is no-clobber too.
+        if os.name == 'nt':
+            os.rename(stage, output)
+        else:
+            os.link(stage, output)
+            stage.unlink()
+        validation['published'] = True
+        validation['database_bytes'] = output.stat().st_size
+        _atomic(report/'validation.json', json.dumps(validation, ensure_ascii=False, indent=2).encode())
+        return validation
+    except BaseException as error:
+        _atomic(report/'build-failure.json', json.dumps({'published': False, 'error': str(error),
+            'type': type(error).__name__}, indent=2).encode())
+        raise
+    finally:
+        source_connection.close()
+        destination.close()
+        if locked:
+            source_lock.__exit__(None, None, None)
+        if stage.exists():
+            stage.unlink()
