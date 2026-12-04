@@ -241,7 +241,10 @@ def _project_studies(connection, store, progress, headers=None, members=None):
                 legacy_ids = [alias['old_unit_id'] for alias, old in old_units
                               if alias['canonical_unit_id'] in set(lineage) | {canonical}]
                 header_evidence, header_info = headers.project(study['repository'], study['accession'], unit,
-                                                               unit_ids=legacy_ids)
+                                                               unit_ids=legacy_ids,all_units=units)
+                if header_info['class_decision_required']:
+                    _disposition(connection,canonical,'header_members_need_class_mapping','review',{
+                        'class_decision_required':True,'reason':'Object/member technical attribution is not biological sample equivalence'})
                 for disposition in header_info['dispositions']:
                     _disposition(connection, canonical, disposition['code'], disposition['scope'], disposition['details'])
             if manual or header_evidence:

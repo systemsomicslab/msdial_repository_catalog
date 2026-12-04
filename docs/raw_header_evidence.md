@@ -35,9 +35,21 @@ extraction destination. Missing identity is retained as unattributed, not guesse
 from the workspace label. Projection requires the current unit's member names or
 a curated per-member reconciliation. A nonunique basename is insufficient; object
 identity disambiguates it when known. Stage4 curated observations take precedence
-over uncurated copies of the same file. Split children still require their own
+over uncurated copies, and an explicit curated file selection excludes unrelated
+unreviewed files. A parent identifier retained on an unsplit mwTab is not itself
+a split. Actual split children still require their own
 member match. Partial coverage remains visible, including expected/matched counts;
 a partial MS1-only observation cannot declare the whole unit FullScan-only.
+
+Extensionless declared names can match a unique physical member stem. A repository
+object owned by exactly one technical subrecord can supply member-to-technical-unit
+attribution; when an object is shared, a confident polarity can route members only
+if it selects a unique declared owner. These are not inferred biological sample
+aliases: coverage stays partial and a new Class mapping is required. A shared
+object or workspace label alone never establishes ownership. Distinct confidently
+observed modes on different files produce `Mixed` with a review disposition;
+contradictory observations of the same file remain contested. Mixed units require
+explicit sub-units before one Console invocation can consume them (step 7).
 
 Ledgers are read in a consistent `mode=ro`, `query_only` transaction. A live WAL
 is never read with `immutable`. A checkpointed archived ledger without sidecars

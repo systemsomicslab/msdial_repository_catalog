@@ -127,6 +127,8 @@ def _combine_instrument_class(values: set[str]) -> str | None:
 
 
 def _combine_acquisition(values: set[str]) -> str | None:
+    if 'Mixed' in values:
+        return 'Mixed'
     reduced = set(values)
     if "MRM" in reduced:
         reduced.discard("SRM")

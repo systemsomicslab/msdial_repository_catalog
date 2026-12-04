@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from dataclasses import replace
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -344,7 +345,7 @@ class HeaderStore:
                 'JOIN observation_attribution a USING(observation_id) WHERE f.repository=? AND f.accession=?', key)]
         return self._studies[key]
 
-    def project(self, repository, accession, unit, *, unit_ids=()):
+    def project(self, repository, accession, unit, *, unit_ids=(), all_units=None):
         from .offline_reparse import member_names
 
         names = {norm(name) for name in member_names(unit)}
@@ -352,10 +353,27 @@ class HeaderStore:
         for name in names:
             names_by_base[basename(name)].add(name)
         ids = set(unit_ids)
-        parent = bool(unit.get('parent_source_subrecord_id'))
+        parent = bool(unit.get('parent_source_subrecord_id') and
+                      unit.get('source_subrecord_id') != unit.get('parent_source_subrecord_id'))
         rows = self._study(repository, accession)
         object_urls = {str(f.get('url') or f.get('download_url') or '') for f in unit.get('files') or []} - {''}
         rows = [row for row in rows if not object_urls or row['object_url'] in object_urls]
+        owners=defaultdict(dict)
+        for candidate in all_units or []:
+            for file in candidate.get('files') or []:
+                url=file.get('url') or file.get('download_url')
+                if url:
+                    owners[url][candidate.get('source_subrecord_id')]=candidate
+        def stem(name):
+            return re.sub(r'\.(?:raw|wiff2?|mzml|mzxml|lcd|qgd|cdf|d)$','',basename(name),flags=re.I)
+        extensionless={name for name in names if stem(name)==basename(name)}
+        extensionless_by_base=defaultdict(set)
+        for name in extensionless:
+            extensionless_by_base[basename(name)].add(name)
+        stems=defaultdict(set)
+        for row in rows:
+            if row['object_url']:
+                stems[stem(row['member_path'] or row['source_path'])].add(row['file_key'])
         by_base = defaultdict(set)
         for row in rows:
             if row['object_url']:
@@ -363,6 +381,7 @@ class HeaderStore:
         selected = {}
         matched_names = set()
         curated_count = 0
+        technical_routes=set()
         for row in rows:
             if not row['object_url']:
                 continue
@@ -370,21 +389,71 @@ class HeaderStore:
             exact = {member} if member in names and len(by_base[basename(member)]) == 1 else set()
             fallback = names_by_base.get(basename(member),set()) if len(by_base[basename(member)]) == 1 else set()
             curated_match = row['unit_id'] in ids and bool(row['curated']) and not parent
-            if not (exact or fallback or curated_match):
+            stem_matches=extensionless_by_base.get(stem(member),set()) if len(stems[stem(member)])==1 else set()
+            candidates=list(owners[row['object_url']].values())
+            polarity=json.loads(row['fields_json'])['polarity']
+            observed=polarity.get('value') if float(polarity.get('confidence') or 0)>=.8 else None
+            matching_owners=[c for c in candidates if c.get('ion_mode')==observed]
+            routing=False
+            if candidates and not curated_match:
+                if len(candidates)==1 and candidates[0].get('source_subrecord_id')==unit.get('source_subrecord_id'):
+                    routing=True
+                elif observed in {'Positive','Negative'} and len(matching_owners)==1:
+                    if matching_owners[0].get('source_subrecord_id')!=unit.get('source_subrecord_id'):
+                        continue
+                    routing=True
+            if not (exact or fallback or curated_match or stem_matches or routing):
                 continue
             # An object shared across technical units is not enough: member evidence above is required.
             previous = selected.get(row['observation_id'])
             if previous is None or not (previous['curated'] and previous['unit_id'] in ids):
                 selected[row['observation_id']] = row
-            matched_names.update(exact or fallback)
+            matched_names.update(exact or fallback or stem_matches)
+            if routing and not (exact or fallback or stem_matches):
+                technical_routes.add(row['observation_id'])
             curated_count += int(curated_match)
         preferred_keys = {r['file_key'] for r in selected.values() if r['curated'] and r['unit_id'] in ids}
         selected = {key:row for key,row in selected.items() if row['file_key'] not in preferred_keys
                     or (row['curated'] and row['unit_id'] in ids)}
+        curated_selection={key:row for key,row in selected.items() if row['curated'] and row['unit_id'] in ids}
+        if curated_selection:
+            selected=curated_selection
+        matched_names=set()
+        unmapped_keys=set()
+        for row in selected.values():
+            member=row['member_path'] or basename(row['source_path'])
+            matched=({member} if member in names and len(by_base[basename(member)])==1 else set())
+            if len(by_base[basename(member)])==1:
+                matched.update(names_by_base.get(basename(member),set()))
+            if len(stems[stem(member)])==1:
+                matched.update(extensionless_by_base.get(stem(member),set()))
+            matched_names.update(matched)
+            if not matched:
+                unmapped_keys.add(row['file_key'])
         partial = not names or len(matched_names) < len(names)
         evidence = [item for row in selected.values() for item in observation_evidence(row, partial=partial)]
+        file_modes=defaultdict(set)
+        verified_ids=set()
+        for row in selected.values():
+            for item in observation_evidence(row,partial=False):
+                if item.field=='acquisition_mode' and item.decisive:
+                    file_modes[row['file_key']].add(item.canonical_value)
+                    verified_ids.add(row['observation_id'])
+        modes_across_files=set().union(*file_modes.values()) if file_modes else set()
+        heterogeneous=(len(modes_across_files)>1 and all(len(values)==1 for values in file_modes.values()))
+        if heterogeneous:
+            evidence=[replace(item,canonical_value=None)
+                      if item.field=='acquisition_mode' and item.source in verified_ids and item.confidence>=.8
+                      else item for item in evidence]
+            evidence.append(Evidence('acquisition_mode','raw_header',_hash(sorted(verified_ids)),
+                'distinct_file_modes',','.join(sorted(modes_across_files)),'Mixed',HEADER_RULE+'.distinct_file_modes',
+                confidence=min(float(json.loads(r['fields_json'])['method']['confidence'])
+                               for r in selected.values() if r['observation_id'] in verified_ids)))
         modes = {item.canonical_value for item in evidence if item.field == 'acquisition_mode' and item.decisive}
         dispositions = []
+        if heterogeneous:
+            dispositions.append({'code':'mixed_acquisition_requires_subunits','scope':'review',
+                                 'details':{'modes':sorted(modes_across_files),'basis':'Different files, not contradictory readings of one file'}})
         if modes and modes <= {'FullScan'} and not partial:
             dispositions.append({'code': 'fullscan_only', 'scope': 'execution', 'details': {'coverage': 'complete'}})
         if modes and modes <= {'Product-ion only'} and not partial:
@@ -408,7 +477,11 @@ class HeaderStore:
                                  'details': detail})
         return evidence, {'observations': len(selected), 'file_keys': len({r['file_key'] for r in selected.values()}),
             'expected_members': len(names), 'matched_members': len(matched_names), 'partial': partial,
-            'curated_observations': curated_count, 'dispositions': dispositions}
+            'curated_observations':len(curated_selection),'technical_member_routes':len(technical_routes & selected.keys()),
+            'class_decision_required':bool(unmapped_keys),
+            'selected_members':[{'url':r['object_url'],'sha256':r['object_sha256'],'member':r['member_path']}
+                                for r in {r['file_key']:r for r in selected.values()}.values()],
+            'acquisition_modes_observed':sorted(modes_across_files),'dispositions': dispositions}
 
 
 def import_headers(destination, store):
