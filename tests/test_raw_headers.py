@@ -62,6 +62,11 @@ class RawHeaderTests(unittest.TestCase):
         self.assertEqual(new_pool(classify(base+[study]))[0], 'header_pending_low_priority')
         unit = Evidence('untargeted','unit_text','assay','text','targeted','false','test')
         self.assertIsNone(new_pool(classify(base+[unit]))[0])
+        dda=Evidence('acquisition_mode','raw_header','file','method','DDA','DDA','test')
+        self.assertEqual(classify(base+[unit,dda])['untargeted'].value,'false')
+        self.assertIsNone(new_pool(classify(base+[unit,dda]))[0])
+        fullscan=Evidence('acquisition_mode','raw_header','file','method','FullScan','FullScan','test')
+        self.assertEqual(classify(base+[fullscan])['untargeted'].state,'unknown')
 
     def fixture(self, root):
         workspace = root/'analysis'/'metabolomics_workbench'/'ST000001'/'unit'

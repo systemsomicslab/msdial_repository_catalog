@@ -67,7 +67,9 @@ is preserved. Acquisition observations below 0.8 cannot decide on their own
 observation requires review. Unknown 0.3 is not promoted to a known mode. A derived
 vendor default of LC separation is not a measured separation.
 
-Confident DDA/DIA/AIF/SWATH observations establish untargeted eligibility; PRM,
+Acquisition mode does not by itself establish an experiment's targeting intent:
+DDA can use inclusion lists, and FullScan can be untargeted MS1 profiling. Explicit
+unit-level targeted evidence remains an exclusion even with observed DDA. PRM,
 FullScan-only and product-ion-only are outside this campaign's acquisition scope.
 Named non-CID fragmentation and ion mobility have explicit dispositions. Switching
 polarity is not an exclusion: downstream campaigns run each polarity separately.

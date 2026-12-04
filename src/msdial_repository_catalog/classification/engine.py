@@ -275,12 +275,11 @@ def classify(
         collected.add("untargeted", str(acquisition.level), "classification", "acquisition_mode",
                       acquisition.value, {"false"}, "untargeted.from_targeted_acquisition")
     if acquisition.state == 'decided' and acquisition.level == 'raw_header':
-        if acquisition.value in {'DDA', 'DIA', 'AIF', 'SWATH'}:
+        # DDA can use an inclusion list; FullScan can be untargeted MS1 profiling.
+        # Acquisition scope and the experiment's targeting intent are different fields.
+        if acquisition.value == 'PRM':
             collected.add('untargeted', 'raw_header', 'classification', 'acquisition_mode',
-                          acquisition.value, {'true'}, 'untargeted.raw_header_msms')
-        elif acquisition.value in {'PRM', 'FullScan', 'Product-ion only'}:
-            collected.add('untargeted', 'raw_header', 'classification', 'acquisition_mode',
-                          acquisition.value, {'false'}, 'untargeted.raw_header_out_of_scope')
+                          acquisition.value, {'false'}, 'untargeted.raw_header_prm')
     run("untargeted")
 
     result["ion_mobility"] = _ion_mobility(ion_mobility_view, result.get("instrument"))
