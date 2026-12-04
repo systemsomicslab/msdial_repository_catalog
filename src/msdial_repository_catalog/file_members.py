@@ -57,6 +57,8 @@ def file_role(name):
         return 'documentation', False
     if leaf.endswith(('.zip','.tar','.tar.gz','.tgz','.7z','.rar')):
         words = re.sub(r'[^a-z0-9]+',' ',leaf)
+        if re.search(r'\b(?:raw(?:data)?|mzml|mzxml|wiff2?)\b',words):
+            return 'archive_unknown',False
         if re.search(r'\b(?:documentation|readme|protocol|manual|methods?|resources?|supplements?|reports?)\b',words):
             return 'documentation', False
         if re.search(r'\b(?:results?|processed|annotations?|tables?|figures?|normalized|matrix|quantification)\b',words):
@@ -328,7 +330,12 @@ class MemberStore:
                      'note':'Not proof of identical scan data; no automatic byte saving'}
                     for raw in raw_names if raw_stems[basename(_stem(raw))]==1
                     for converted in converted_by_stem[basename(_stem(raw))]]
-        return {'files':files,'encoding_pairs':pairs,'encoding_candidates':candidates,
+        unsupported={'documentation','results','auxiliary','vendor_internal','converted_unsupported','unsupported_spectra_archive'}
+        dispositions=([{'code':'no_supported_spectral_inputs','scope':'execution',
+                        'details':{'roles':sorted({f['role'] for f in files}),
+                                   'note':'Metadata references are retained; no mzXML support or raw download is implied'}}]
+                      if files and all(f['role'] in unsupported for f in files) else [])
+        return {'files':files,'encoding_pairs':pairs,'encoding_candidates':candidates,'file_dispositions':dispositions,
                 'multiple_encodings':bool(raw_names and converted_names),
                 'download':{'declared':before,'role_filtered':after,'raw_preferred_declared_pairs':raw_preferred,
                             'unknown_sizes':sum(size==0 for size in before.values())}}

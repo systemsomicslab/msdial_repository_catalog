@@ -254,6 +254,8 @@ def _project_studies(connection, store, progress, headers=None, members=None):
             _put_classification(connection, canonical, classification, now)
             if members is not None:
                 put_unit_members(connection,members,study['repository'],study['accession'],canonical,{**unit,'raw_header':header_info})
+                for disposition in member_info.get('file_dispositions') or []:
+                    _disposition(connection,canonical,disposition['code'],disposition['scope'],disposition['details'])
                 old_scope=set().union(*(scope_names(original) for original in originals
                                        if unit in matching_units(original,[unit],study['repository'])))
                 new_scope=scope_names(unit)

@@ -378,6 +378,9 @@ def build_report(
                               'observed_member_scope':header_info.get('selected_members') or [],
                               **profile}
                         record['membership']=info
+                        pool,reasons=new_pool(classification,[*(header_info.get('dispositions') or []),
+                                                             *(profile.get('file_dispositions') or [])])
+                        record['pool'].update(new=pool,new_out_reasons=reasons)
                         for category,objects in profile['download'].items():
                             if category in download_objects:
                                 for url,size in objects.items():
