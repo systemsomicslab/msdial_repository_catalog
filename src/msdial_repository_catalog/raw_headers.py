@@ -431,6 +431,7 @@ class HeaderStore:
             if not matched:
                 unmapped_keys.add(row['file_key'])
         partial = not names or len(matched_names) < len(names)
+        class_decision_required=bool(unmapped_keys) or bool(curated_selection and partial)
         evidence = [item for row in selected.values() for item in observation_evidence(row, partial=partial)]
         file_modes=defaultdict(set)
         verified_ids=set()
@@ -472,13 +473,14 @@ class HeaderStore:
         for outcome in outcomes:
             detail = json.loads(outcome['details_json'])
             previous_scope = {basename(value).casefold() for value in detail.get('member_scope') or []}
-            same_scope = bool(names and previous_scope) and {basename(value).casefold() for value in names} == previous_scope
+            same_scope = (not class_decision_required and bool(names and previous_scope)
+                          and {basename(value).casefold() for value in names} == previous_scope)
             dispositions.append({'code': outcome['code'], 'scope': 'execution' if same_scope and not parent else 'historical-campaign',
                                  'details': detail})
         return evidence, {'observations': len(selected), 'file_keys': len({r['file_key'] for r in selected.values()}),
             'expected_members': len(names), 'matched_members': len(matched_names), 'partial': partial,
             'curated_observations':len(curated_selection),'technical_member_routes':len(technical_routes & selected.keys()),
-            'class_decision_required':bool(unmapped_keys),
+            'class_decision_required':class_decision_required,
             'selected_members':[{'url':r['object_url'],'sha256':r['object_sha256'],'member':r['member_path']}
                                 for r in {r['file_key']:r for r in selected.values()}.values()],
             'acquisition_modes_observed':sorted(modes_across_files),'dispositions': dispositions}
