@@ -418,6 +418,18 @@ class HeaderStore:
         curated_selection={key:row for key,row in selected.items() if row['curated'] and row['unit_id'] in ids}
         if curated_selection:
             selected=curated_selection
+        matched_names=set()
+        unmapped_keys=set()
+        for row in selected.values():
+            member=row['member_path'] or basename(row['source_path'])
+            matched=({member} if member in names and len(by_base[basename(member)])==1 else set())
+            if len(by_base[basename(member)])==1:
+                matched.update(names_by_base.get(basename(member),set()))
+            if len(stems[stem(member)])==1:
+                matched.update(extensionless_by_base.get(stem(member),set()))
+            matched_names.update(matched)
+            if not matched:
+                unmapped_keys.add(row['file_key'])
         partial = not names or len(matched_names) < len(names)
         evidence = [item for row in selected.values() for item in observation_evidence(row, partial=partial)]
         file_modes=defaultdict(set)
@@ -466,6 +478,7 @@ class HeaderStore:
         return evidence, {'observations': len(selected), 'file_keys': len({r['file_key'] for r in selected.values()}),
             'expected_members': len(names), 'matched_members': len(matched_names), 'partial': partial,
             'curated_observations':len(curated_selection),'technical_member_routes':len(technical_routes & selected.keys()),
+            'class_decision_required':bool(unmapped_keys),
             'selected_members':[{'url':r['object_url'],'sha256':r['object_sha256'],'member':r['member_path']}
                                 for r in {r['file_key']:r for r in selected.values()}.values()],
             'acquisition_modes_observed':sorted(modes_across_files),'dispositions': dispositions}

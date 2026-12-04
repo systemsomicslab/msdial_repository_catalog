@@ -129,6 +129,13 @@ class RawHeaderTests(unittest.TestCase):
                     'sample_metadata':[{'raw_file':'repository-alias.mzXML'}]},unit_ids=['old'])
                 self.assertEqual(info['curated_observations'],1)
                 self.assertEqual(classify(evidence)['acquisition_mode'].value,'DDA')
+                self.assertTrue(info['class_decision_required'])
+                _,info=store.project('metabolomics_workbench','ST000001',{
+                    'source_subrecord_id':'AN1','parent_source_subrecord_id':'AN1',
+                    'sample_metadata':[{'raw_file':'a.raw'},{'raw_file':'foreign.raw'}]},unit_ids=['old'])
+                self.assertEqual(info['observations'],1)
+                self.assertEqual(info['matched_members'],1)
+                self.assertTrue(info['partial'])
             finally:
                 store.close()
                 writer.close()
