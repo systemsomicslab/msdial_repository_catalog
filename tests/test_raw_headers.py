@@ -108,6 +108,15 @@ class RawHeaderTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 collect_headers(output,analysis_roots=[])
 
+    def test_workspace_index_normalizes_path_separators_before_counting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            workspace,_=self.fixture(root)
+            stats=collect_headers(root/'headers.sqlite',analysis_roots=[root/'analysis'],
+                                  workspaces=[str(workspace),workspace.as_posix(),str(workspace/ 'not-present'/ '..')])
+            self.assertEqual(stats['workspaces'],1)
+            self.assertEqual(stats['records'],2)
+
     def test_live_wal_event_snapshot_is_read_only(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -228,10 +228,9 @@ def collect_headers(output, *, analysis_roots=(), ledgers=(), workspaces=None, p
         if workspaces is not None:
             roots = [Path(root).resolve() for root in analysis_roots]
             locations = []
-            for workspace in sorted(set(map(str,workspaces)) | set(workspace_units)):
-                if not workspace:
-                    continue
-                path = Path(workspace).resolve()
+            paths = {Path(workspace).resolve() for workspace in
+                     set(map(str,workspaces)) | set(workspace_units) if workspace}
+            for path in sorted(paths):
                 if not any(path.is_relative_to(root) for root in roots):
                     raise ValueError('Workspace index entry is outside the allowed analysis roots')
                 repository, accession = path.parent.parent.name, path.parent.name
@@ -278,13 +277,14 @@ def collect_headers(output, *, analysis_roots=(), ledgers=(), workspaces=None, p
                         coverage = 'triage_member_verified' if is_curated else 'member_match_required' if url else 'unattributed_object'
                         connection.execute('INSERT OR IGNORE INTO observation_attribution VALUES(?,?,?,?,?,?)',
                             (identifier, uid, str(workspace), coverage, int(is_curated), canonical_json({'preflight': str(preflight)})))
-                        stats['curated_records'] += int(is_curated)
-                    stats['records'] += 1
                 stats['workspaces'] += 1
                 connection.commit()
             except (OSError, ValueError, TypeError) as error:
                 stats['errors'].append({'path': str(preflight), 'error': str(error)})
         connection.commit()
+        stats['records'] = connection.execute('SELECT COUNT(*) FROM file_observation').fetchone()[0]
+        stats['curated_records'] = connection.execute(
+            'SELECT COUNT(*) FROM observation_attribution WHERE curated=1').fetchone()[0]
         stats['file_keys'] = connection.execute('SELECT COUNT(DISTINCT file_key) FROM file_observation').fetchone()[0]
         stats['unattributed_records'] = connection.execute("SELECT COUNT(*) FROM file_observation WHERE object_url='' ").fetchone()[0]
         return stats
