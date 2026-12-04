@@ -110,7 +110,7 @@ def collect_members(output, *, analysis_roots=(), header_store=None, workspaces=
         pass
     connection = sqlite3.connect(output)
     connection.row_factory=sqlite3.Row
-    stats={'objects':0,'members':0,'errors':[],'sources':0}
+    stats={'errors':[],'sources_read':0}
     try:
         if header_store and seed_member_store:
             raise ValueError('Use either a header-store seed or a member-store seed')
@@ -170,9 +170,9 @@ def collect_members(output, *, analysis_roots=(), header_store=None, workspaces=
                                     # The object itself has no member path; its role follows its name.
                                     connection.execute('UPDATE member SET role=?,supported=? WHERE object_id=? AND path=?',
                                                        (*file_role(entry.get('name') or ''),object_id,''))
-                            stats['sources']+=1
-                            if progress and stats['sources']%50==0:
-                                progress(f"Read {stats['sources']} retained download-store listings")
+                            stats['sources_read']+=1
+                            if progress and stats['sources_read']%50==0:
+                                progress(f"Read {stats['sources_read']} retained download-store listings")
                             connection.commit()
                         except (OSError,ValueError,TypeError) as error:
                             stats['errors'].append({'path':str(entry_path),'error':str(error)})
