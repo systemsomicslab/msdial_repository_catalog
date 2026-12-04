@@ -86,6 +86,8 @@ class EvidenceSet:
 # How values at one level combine.
 
 def _combine_ion_mode(values: set[str]) -> str | None:
+    if 'Switching' in values and values <= {'Positive', 'Negative', 'Both', 'Switching'}:
+        return 'Switching'
     if values <= {"Positive", "Negative", "Both"}:
         if "Both" in values or {"Positive", "Negative"} <= values:
             return "Both"
@@ -270,9 +272,20 @@ def classify(
         # A unit whose own record says MRM, SRM or SIM is targeted, whatever the study's prose says.
         collected.add("untargeted", str(acquisition.level), "classification", "acquisition_mode",
                       acquisition.value, {"false"}, "untargeted.from_targeted_acquisition")
+    if acquisition.state == 'decided' and acquisition.level == 'raw_header':
+        if acquisition.value in {'DDA', 'DIA', 'AIF', 'SWATH'}:
+            collected.add('untargeted', 'raw_header', 'classification', 'acquisition_mode',
+                          acquisition.value, {'true'}, 'untargeted.raw_header_msms')
+        elif acquisition.value in {'PRM', 'FullScan', 'Product-ion only'}:
+            collected.add('untargeted', 'raw_header', 'classification', 'acquisition_mode',
+                          acquisition.value, {'false'}, 'untargeted.raw_header_out_of_scope')
     run("untargeted")
 
     result["ion_mobility"] = _ion_mobility(ion_mobility_view, result.get("instrument"))
+    higher_mobility = [item for item in collected.items()
+                       if item.field == 'ion_mobility' and item.level in {'manual', 'raw_header'}]
+    if higher_mobility:
+        result['ion_mobility'] = resolve('ion_mobility', higher_mobility + result['ion_mobility'].evidence)
     explicit_mobility = [item for item in collected.items() if item.field == 'ion_mobility']
     if explicit_mobility:
         result['ion_mobility'] = resolve('ion_mobility', [*result['ion_mobility'].evidence, *explicit_mobility],

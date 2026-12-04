@@ -28,7 +28,7 @@ CREATE TABLE document_blob(sha256 TEXT PRIMARY KEY,payload BLOB NOT NULL);
 CREATE TABLE source_document(
     url TEXT NOT NULL,sha256 TEXT NOT NULL REFERENCES document_blob(sha256),
     kind TEXT NOT NULL,identifier TEXT NOT NULL,retrieved_at TEXT NOT NULL,
-    receipt_json TEXT NOT NULL, PRIMARY KEY(url,sha256)
+    receipt_json TEXT NOT NULL,is_current INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(url,sha256)
 );
 CREATE TABLE unit_field_evidence(
     evidence_id TEXT PRIMARY KEY,unit_id TEXT NOT NULL REFERENCES analysis_unit(unit_id),
@@ -59,10 +59,12 @@ class EmbeddedSourceStore:
 
     def __init__(self, connection):
         self.connection = connection
+        self._current_clause = (' AND d.is_current=1' if any(row[1]=='is_current' for row in
+                                connection.execute('PRAGMA table_info(source_document)')) else '')
 
     def read_raw(self, kind, identifier):
         row = self.connection.execute(
-            "SELECT d.receipt_json,b.payload FROM source_document d JOIN document_blob b USING(sha256) WHERE d.url=?",
+            "SELECT d.receipt_json,b.payload FROM source_document d JOIN document_blob b USING(sha256) WHERE d.url=?" + self._current_clause,
             (source_url(kind, identifier),)).fetchone()
         if row is None:
             return None
@@ -90,24 +92,29 @@ def _import_sources(connection, store):
     count = 0
     invalid = 0
     hashes = []
-    for path in sorted((store.root / "receipts").glob("*.json")):
+    paths = [(p, True) for p in sorted((store.root / 'receipts').glob('*.json'))]
+    paths += [(p, False) for p in sorted((store.root / 'retry-original-receipts').glob('*.json'))]
+    for path, current in paths:
         receipt = json.loads(path.read_text(encoding="utf-8"))
-        record = store.read_raw(receipt["kind"], receipt["identifier"])
+        data = gzip.decompress((store.root/'objects'/(receipt['sha256']+'.gz')).read_bytes())
+        if hashlib.sha256(data).hexdigest() != receipt['sha256']:
+            raise ValueError('Source object hash mismatch')
+        record = {**receipt, 'text':data.decode('utf-8-sig')}
         if record is None:
             raise ValueError("A receipt disappeared during build")
         try:
-            record = store.read(receipt['kind'], receipt['identifier'])
+            validate_source(receipt['kind'], receipt['identifier'], record['text'])
             record['current_validation_error'] = None
         except SourceValidationError as error:
             record['current_validation_error'] = str(error)
-            invalid += 1
         compressed = (store.root / "objects" / (record["sha256"] + ".gz")).read_bytes()
         connection.execute("INSERT OR IGNORE INTO document_blob VALUES(?,?)", (record["sha256"], compressed))
-        connection.execute("INSERT INTO source_document VALUES(?,?,?,?,?,?)",
+        inserted = connection.execute("INSERT OR IGNORE INTO source_document VALUES(?,?,?,?,?,?,?)",
             (record["url"], record["sha256"], record["kind"], record["identifier"], record["retrieved_at"],
-             canonical_json({k: v for k, v in record.items() if k != "text"})))
+             canonical_json({k: v for k, v in record.items() if k != "text"}),int(current)))
         hashes.append((record["url"], record["sha256"]))
-        count += 1
+        count += inserted.rowcount
+        invalid += int(bool(record.get('current_validation_error'))) * inserted.rowcount
     return {"documents": count, "valid_documents": count-invalid, "invalid_documents": invalid,
             "source_manifest_sha256": hashlib.sha256(canonical_json(hashes).encode()).hexdigest()}
 
@@ -165,7 +172,7 @@ def read_projected_unit(connection, unit_id):
     return unit
 
 
-def _project_studies(connection, store, progress):
+def _project_studies(connection, store, progress, headers=None):
     from .adapters import native_adapter
 
     now = datetime.now(timezone.utc).isoformat()
@@ -224,8 +231,16 @@ def _project_studies(connection, store, progress):
                 _disposition(connection, parent, "superseded_by_subunits", "current-projection", {"child": canonical})
             classification, inputs, _ = classify_unit(study["repository"], view, unit, payload_unit=unit)
             manual = _manual_evidence(connection, canonical)
-            if manual:
-                classification = classify(inputs.evidence.items() + manual, ion_mobility_view={
+            header_evidence, header_info = [], {}
+            if headers is not None:
+                legacy_ids = [alias['old_unit_id'] for alias, old in old_units
+                              if alias['canonical_unit_id'] in set(lineage) | {canonical}]
+                header_evidence, header_info = headers.project(study['repository'], study['accession'], unit,
+                                                               unit_ids=legacy_ids)
+                for disposition in header_info['dispositions']:
+                    _disposition(connection, canonical, disposition['code'], disposition['scope'], disposition['details'])
+            if manual or header_evidence:
+                classification = classify(inputs.evidence.items() + manual + header_evidence, ion_mobility_view={
                     "instrument": unit.get("instrument", ""), "samples": [{"attributes": r} for r in inputs.rows],
                     "files": unit.get("files") or []})
             _put_classification(connection, canonical, classification, now)
@@ -234,7 +249,7 @@ def _project_studies(connection, store, progress):
             updates["label"] = unit.get("label") or unit["source_subrecord_id"]
             projection_fields = {name: value.value for name, value in classification.items()}
             projection_fields['untargeted'] = {"true": True, "false": False}.get(classification['untargeted'].value)
-            _put_projection(connection, canonical, {**unit, **projection_fields}, now)
+            _put_projection(connection, canonical, {**unit, **projection_fields, 'raw_header': header_info}, now)
             if any(x.state == "contested" for x in classification.values()):
                 updates["review_status"] = "needs_review"
             connection.execute("UPDATE analysis_unit SET " + ",".join(k+"=?" for k in updates) + " WHERE unit_id=?", [*updates.values(), canonical])
@@ -325,7 +340,7 @@ def validate_references(connection, *, dependent_lists=(), ledgers=()):
     return result
 
 
-def build_schema4(database, source_store, output_database, report_directory, *, dependent_lists=(), ledgers=(), progress: Callable[[str], None] | None = None):
+def build_schema4(database, source_store, output_database, report_directory, *, dependent_lists=(), ledgers=(), header_store=None, progress: Callable[[str], None] | None = None):
     source = Path(database).resolve()
     output = Path(output_database).resolve()
     if source == output or output.exists():
@@ -339,6 +354,8 @@ def build_schema4(database, source_store, output_database, report_directory, *, 
     source_connection = open_read_only(source)
     destination = sqlite3.connect(stage)
     store = SourceStore(source_store)
+    from .raw_headers import HeaderStore, import_headers
+    headers = HeaderStore(header_store) if header_store is not None else None
     source_lock = store.collection_lock()
     locked = False
     try:
@@ -352,11 +369,12 @@ def build_schema4(database, source_store, output_database, report_directory, *, 
         source_lock.__enter__()
         locked = True
         sources = _import_sources(destination, store)
-        projection = _project_studies(destination, store, progress)
+        header_import = import_headers(destination, headers) if headers is not None else {}
+        projection = _project_studies(destination, store, progress, headers)
         references = validate_references(destination, dependent_lists=dependent_lists, ledgers=ledgers)
         foreign_keys = [tuple(r) for r in destination.execute('PRAGMA foreign_key_check')]
         check = destination.execute('PRAGMA quick_check').fetchone()[0]
-        validation = {"migration": migration, "sources": sources, "projection": projection,
+        validation = {"migration": migration, "sources": sources, "headers": header_import, "projection": projection,
             "references": references, "foreign_key_violations": foreign_keys, "quick_check": check,
             "published": False, "cutover_performed": False}
         _atomic(report/'validation.json', json.dumps(validation, ensure_ascii=False, indent=2).encode())
@@ -386,6 +404,8 @@ def build_schema4(database, source_store, output_database, report_directory, *, 
     finally:
         source_connection.close()
         destination.close()
+        if headers is not None:
+            headers.close()
         if locked:
             source_lock.__exit__(None, None, None)
         if stage.exists():

@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from msdial_repository_catalog.stored_sources import SourceStore, collect_workbench, parse_mwtab, source_url
+from msdial_repository_catalog.stored_sources import SourceStore, SourceValidationError, collect_workbench, parse_mwtab, retry_invalid_sources, source_url
 from test_classification import run, workbench_payload
 
 
@@ -69,6 +69,25 @@ class StoredSourcesTests(unittest.TestCase):
         self.assertEqual(record["text"], MWTAB)
         self.assertEqual(record["sha256"], hashlib.sha256(MWTAB.encode()).hexdigest())
         self.assertIn("retrieved_at", record)
+
+    def test_retry_only_rejected_response_in_a_new_store(self):
+        self.cache()
+        with self.assertRaises(SourceValidationError):
+            self.cache('', identifier='AN000002')
+        before = {p.name:p.read_bytes() for p in (self.store.root/'receipts').glob('*.json')}
+        output = self.store.root/'retry'
+        fixed = MWTAB.replace('AN007548','AN000002')
+        with patch('msdial_repository_catalog.stored_sources._open_metadata',
+                   return_value=Response(source_url('mwtab','AN000002'),fixed)) as network:
+            result = retry_invalid_sources(self.store.root,output)
+        self.assertEqual(result['attempted'],1)
+        self.assertEqual(result['recovered'],1)
+        self.assertEqual(network.call_count,1)
+        self.assertEqual(before,{p.name:p.read_bytes() for p in (self.store.root/'receipts').glob('*.json')})
+        self.assertEqual(SourceStore(output).read('mwtab','AN000002')['text'],fixed)
+        self.assertEqual(len(list((output/'retry-original-receipts').glob('*.json'))),1)
+        with self.assertRaises(FileExistsError):
+            retry_invalid_sources(self.store.root,output)
 
     def test_corruption_fails_without_refetch(self):
         self.cache()

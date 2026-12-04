@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Iterable, Sequence
 
-RULE_VERSION = "classification-rules-1.2.0"
+RULE_VERSION = "classification-rules-1.3.0"
 
 LEVELS: tuple[str, ...] = (
     "manual",
@@ -54,10 +54,14 @@ class Evidence:
     rule_version: str = RULE_VERSION
     excludes: tuple[str, ...] = ()
     count: int = 1
+    confidence: float = 1.0
+    decisive: bool = True
 
     def __post_init__(self) -> None:
         if self.level not in LEVELS:
             raise ValueError(f"Unknown evidence level: {self.level}")
+        if not 0 <= self.confidence <= 1:
+            raise ValueError('Evidence confidence must be finite and between zero and one')
         raw = " ".join(str(self.raw_value or "").split())
         if len(raw) > _RAW_LIMIT:
             raw = raw[: _RAW_LIMIT - 1] + "…"
@@ -70,6 +74,10 @@ class Evidence:
             del data["excludes"]
         if self.count == 1:
             del data["count"]
+        if self.confidence == 1:
+            del data['confidence']
+        if self.decisive:
+            del data['decisive']
         return data
 
 
@@ -129,7 +137,7 @@ def resolve(
         by_level[item.level].append(item)
 
     for index, level in enumerate(LEVELS):
-        speaking = [item for item in by_level[level] if item.canonical_value is not None]
+        speaking = [item for item in by_level[level] if item.canonical_value is not None and item.decisive]
         if not speaking:
             continue
         values = {str(item.canonical_value) for item in speaking}
@@ -148,6 +156,12 @@ def resolve(
                 note=f"the {level} evidence names several values for the whole study: "
                 + ", ".join(sorted(values)),
             )
+        weak_conflicts = [item for item in items if not item.decisive and item.canonical_value is not None
+                          and combine({combined, str(item.canonical_value)}) != combined]
+        if weak_conflicts and level != 'manual':
+            return Resolution(field_name, unknown, 'raw_header', 'contested',
+                              candidates + _candidates(weak_conflicts), [], items,
+                              note='Low-confidence header evidence conflicts with other evidence; review required')
         # Exclusions at this level or above (an ESI source against GC-MS).
         excluded_by = [
             item for item in items

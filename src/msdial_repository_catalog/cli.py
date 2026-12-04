@@ -133,10 +133,19 @@ def main(argv: list[str] | None = None) -> int:
     classify_report.add_argument("--limit", type=int, help="Report only the first N studies.")
 
     classify_report.add_argument("--source-store", help="External cached sources; offline, read-only")
+    classify_report.add_argument("--header-store", help="Offline per-file header evidence; read-only")
+    headers = commands.add_parser('collect-headers', help='Build a NEW metadata-only file-observation store')
+    headers.add_argument('output_database')
+    headers.add_argument('--analysis-root', action='append', default=[])
+    headers.add_argument('--ledger', action='append', default=[])
+    headers.add_argument('--workspace-list', help='Optional JSON workspace-path index; ledger workspaces are included too')
     collect = commands.add_parser("collect-sources", help="Cache bounded Workbench metadata outside the Catalog")
     collect.add_argument("output_directory")
     collect.add_argument("--limit", type=int, default=1, help="Maximum studies, defaults to 1; no raw data")
     collect.add_argument("--accession", action="append")
+    retry = commands.add_parser('retry-invalid-sources', help='Retry rejected metadata once in a NEW source store')
+    retry.add_argument('output_directory')
+    retry.add_argument('--source-store', required=True)
 
     schema4 = commands.add_parser("build-schema4", help="Build a NEW schema-4 database from read-only sources; no cutover")
     schema4.add_argument("output_database")
@@ -144,14 +153,30 @@ def main(argv: list[str] | None = None) -> int:
     schema4.add_argument("--report-directory", required=True)
     schema4.add_argument("--dependent-unit-list", action="append", default=[])
     schema4.add_argument("--ledger", action="append", default=[])
+    schema4.add_argument('--header-store')
 
     args = parser.parse_args(argv)
+    if args.command == 'retry-invalid-sources':
+        import sys
+        from .stored_sources import retry_invalid_sources
+        result = retry_invalid_sources(args.source_store, args.output_directory,
+            progress=lambda message: print(message, file=sys.stderr, flush=True))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 1 if result['failures'] else 0
+    if args.command == 'collect-headers':
+        import sys
+        from .raw_headers import collect_headers
+        result = collect_headers(args.output_database, analysis_roots=args.analysis_root, ledgers=args.ledger,
+            workspaces=json.loads(Path(args.workspace_list).read_text(encoding='utf-8-sig')) if args.workspace_list else None,
+            progress=lambda message: print(message, file=sys.stderr, flush=True))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 1 if result['errors'] else 0
     if args.command == "build-schema4":
         import sys
         from .schema4_build import build_schema4
 
         result = build_schema4(args.database, args.source_store, args.output_database, args.report_directory,
-            dependent_lists=args.dependent_unit_list, ledgers=args.ledger,
+            dependent_lists=args.dependent_unit_list, ledgers=args.ledger, header_store=args.header_store,
             progress=lambda message: print(message, file=sys.stderr, flush=True))
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
@@ -174,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
 
         result = build_report(
             args.database, args.output_directory, repositories=args.repository, limit=args.limit,
-            source_store=args.source_store,
+            source_store=args.source_store, header_store=args.header_store,
             progress=lambda message: print(message, file=sys.stderr, flush=True),
         )
         print(json.dumps({key: result[key] for key in (
