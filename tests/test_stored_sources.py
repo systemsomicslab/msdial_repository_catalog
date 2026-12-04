@@ -187,6 +187,15 @@ class StoredSourcesTests(unittest.TestCase):
                 self.assertTrue(any(e.source_field == 'MS:'+field for e in result['acquisition_mode'].evidence))
                 self.store._receipt_path(source_url('mwtab', 'AN007548')).unlink()
 
+    def test_mode_text_in_collision_energy_is_read_without_using_numeric_energy_as_mode(self):
+        text = MWTAB.replace('Data dependent acquisition', '-')
+        self.cache(text + '\nMS:COLLISION_ENERGY\t20-45 eV collision ramp, MSE acquisition\n')
+        result, _, _ = run('metabolomics_workbench', self.store.overlay(workbench_payload()), 'AN007548')
+        self.assertEqual(result['acquisition_mode'].value, 'AIF')
+        from msdial_repository_catalog.classification.vocabulary import acquisition_in_text
+        self.assertEqual(acquisition_in_text('70 eV EI source, Full MS scan, m/z 45-650'), {'FullScan'})
+        self.assertEqual(acquisition_in_text('20-45 eV collision ramp'), set())
+
     def test_ms1_only_statement_and_auto_msms_require_review(self):
         text = MWTAB.replace('Data dependent acquisition', 'Lipidomics runs are MS1 data; identifications from pooled MS/MS runs')
         self.cache(text + '\nMS:FRAGMENTATION_METHOD\tAuto MS/MS\n')
