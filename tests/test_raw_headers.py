@@ -124,6 +124,11 @@ class RawHeaderTests(unittest.TestCase):
             try:
                 _,info=store.project('metabolomics_workbench','ST000001',{'sample_metadata':[{'raw_file':'a.raw'}]},unit_ids=['old'])
                 self.assertIn('campaign_done',[d['code'] for d in info['dispositions']])
+                evidence,info=store.project('metabolomics_workbench','ST000001',{
+                    'source_subrecord_id':'AN1','parent_source_subrecord_id':'AN1',
+                    'sample_metadata':[{'raw_file':'repository-alias.mzXML'}]},unit_ids=['old'])
+                self.assertEqual(info['curated_observations'],1)
+                self.assertEqual(classify(evidence)['acquisition_mode'].value,'DDA')
             finally:
                 store.close()
                 writer.close()
@@ -177,4 +182,39 @@ class RawHeaderTests(unittest.TestCase):
             finally:
                 con.close()
             self.assertEqual(source.read_bytes(),before)
+
+    def test_exclusive_object_routes_members_but_does_not_authorize_sample_aliases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            self.fixture(root)
+            collect_headers(root/'headers.sqlite',analysis_roots=[root/'analysis'])
+            store=HeaderStore(root/'headers.sqlite')
+            try:
+                unit={'source_subrecord_id':'AN1','parent_source_subrecord_id':'AN1',
+                      'sample_metadata':[{'raw_file':'unmapped-name'}],
+                      'files':[{'url':'https://example.org/raw.zip'}],'ion_mode':'Positive'}
+                evidence,info=store.project('metabolomics_workbench','ST000001',unit,unit_ids=['old'],all_units=[unit])
+                self.assertEqual(info['observations'],2)
+                self.assertEqual(info['technical_member_routes'],2)
+                self.assertTrue(info['partial'])
+                self.assertEqual(classify(evidence)['acquisition_mode'].value,'Mixed')
+                self.assertIn('mixed_acquisition_requires_subunits',[d['code'] for d in info['dispositions']])
+                # Without exclusive repository-object ownership, a workspace label cannot supply this mapping.
+                evidence,info=store.project('metabolomics_workbench','ST000001',unit,unit_ids=['old'])
+                self.assertEqual(info['observations'],0)
+            finally:
+                store.close()
+
+    def test_extensionless_name_matches_one_physical_member(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            self.fixture(root)
+            collect_headers(root/'headers.sqlite',analysis_roots=[root/'analysis'])
+            store=HeaderStore(root/'headers.sqlite')
+            try:
+                evidence,info=store.project('metabolomics_workbench','ST000001',{'sample_metadata':[{'raw_file':'a'}]})
+                self.assertEqual(info['matched_members'],1)
+                self.assertEqual(classify(evidence)['acquisition_mode'].value,'DDA')
+            finally:
+                store.close()
 

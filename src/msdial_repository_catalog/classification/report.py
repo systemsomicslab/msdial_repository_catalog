@@ -339,7 +339,7 @@ def build_report(
                     header_info = {}
                     if headers is not None:
                         header_evidence, header_info = headers.project(study['repository'], study['accession'],
-                            payload_unit or stored, unit_ids=[parent_id])
+                            payload_unit or stored, unit_ids=[parent_id], all_units=payload.get('analysis_units') or [])
                         classification = classify(unit_input.evidence.items() + header_evidence,
                             ion_mobility_view={'instrument': stored.get('instrument') or '',
                                 'samples': [{'attributes': r} for r in unit_input.rows], 'files': unit_files})
