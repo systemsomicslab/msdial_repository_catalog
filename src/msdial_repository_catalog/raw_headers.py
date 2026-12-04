@@ -348,6 +348,9 @@ class HeaderStore:
         from .offline_reparse import member_names
 
         names = {norm(name) for name in member_names(unit)}
+        names_by_base=defaultdict(set)
+        for name in names:
+            names_by_base[basename(name)].add(name)
         ids = set(unit_ids)
         parent = bool(unit.get('parent_source_subrecord_id'))
         rows = self._study(repository, accession)
@@ -364,8 +367,8 @@ class HeaderStore:
             if not row['object_url']:
                 continue
             member = row['member_path'] or basename(row['source_path'])
-            exact = {name for name in names if name == member} if len(by_base[basename(member)]) == 1 else set()
-            fallback = {name for name in names if basename(name) == basename(member)} if len(by_base[basename(member)]) == 1 else set()
+            exact = {member} if member in names and len(by_base[basename(member)]) == 1 else set()
+            fallback = names_by_base.get(basename(member),set()) if len(by_base[basename(member)]) == 1 else set()
             curated_match = row['unit_id'] in ids and bool(row['curated']) and not parent
             if not (exact or fallback or curated_match):
                 continue
