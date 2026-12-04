@@ -378,7 +378,7 @@ def _workbench_mwtab(out: UnitInput, record: Mapping[str, Any], subrecord: str) 
                              chromatography_from_column(raw), "chromatography.column_name")
         elif key in {"MS:MS_COMMENTS", "MS:ACQUISITION_MODE", "MS:ACQUISITION_TYPE",
                      "MS:SCAN_TYPE", "MS:SCANNING_CYCLE", "MS:SCANNING_RANGE",
-                     "MS:SCAN_RANGE_MOVERZ", "MS:FRAGMENTATION_METHOD"}:
+                     "MS:SCAN_RANGE_MOVERZ", "MS:FRAGMENTATION_METHOD", "MS:COLLISION_ENERGY"}:
             _unit_text(out, source, key, raw, ion_mode=False, separation=False)
             if key == 'MS:FRAGMENTATION_METHOD':
                 out.evidence.add('fragmentation', 'unit_structured', source, key, raw,

@@ -160,6 +160,16 @@ class StoredSourcesTests(unittest.TestCase):
         self.assertEqual(result["acquisition_mode"].level, "unit_text")
         self.assertEqual(json.dumps(payload, sort_keys=True), before)
 
+    def test_cross_study_response_is_not_applied_to_another_study(self):
+        self.cache(MWTAB.replace('ST000001', 'ST999999'))
+        payload = self.store.overlay(workbench_payload())
+        self.assertEqual(payload['repository_metadata']['stored_sources']['mwtab'], {})
+        self.assertIn('study ID differs', payload['repository_metadata']['stored_source_errors'][0]['error'])
+
+    def test_conflicting_analysis_headers_fail_closed(self):
+        with self.assertRaisesRegex(ValueError, 'conflicting identity'):
+            self.cache(MWTAB.replace('ANALYSIS_ID:AN007548', 'ANALYSIS_ID:AN007548 ANALYSIS_ID:AN999999'))
+
     def test_study_detail_cannot_override_unit_mwtab(self):
         self.cache()
         self.cache("<html>ST000001 uses DIA acquisition</html>", "detail", "ST000001")
@@ -176,6 +186,15 @@ class StoredSourcesTests(unittest.TestCase):
                 self.assertEqual(result['acquisition_mode'].value, 'DDA')
                 self.assertTrue(any(e.source_field == 'MS:'+field for e in result['acquisition_mode'].evidence))
                 self.store._receipt_path(source_url('mwtab', 'AN007548')).unlink()
+
+    def test_mode_text_in_collision_energy_is_read_without_using_numeric_energy_as_mode(self):
+        text = MWTAB.replace('Data dependent acquisition', '-')
+        self.cache(text + '\nMS:COLLISION_ENERGY\t20-45 eV collision ramp, MSE acquisition\n')
+        result, _, _ = run('metabolomics_workbench', self.store.overlay(workbench_payload()), 'AN007548')
+        self.assertEqual(result['acquisition_mode'].value, 'AIF')
+        from msdial_repository_catalog.classification.vocabulary import acquisition_in_text
+        self.assertEqual(acquisition_in_text('70 eV EI source, Full MS scan, m/z 45-650'), {'FullScan'})
+        self.assertEqual(acquisition_in_text('20-45 eV collision ramp'), set())
 
     def test_ms1_only_statement_and_auto_msms_require_review(self):
         text = MWTAB.replace('Data dependent acquisition', 'Lipidomics runs are MS1 data; identifications from pooled MS/MS runs')
