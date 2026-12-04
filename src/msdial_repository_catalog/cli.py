@@ -145,6 +145,7 @@ def main(argv: list[str] | None = None) -> int:
     members.add_argument('--analysis-root',action='append',default=[])
     members.add_argument('--header-store')
     members.add_argument('--workspace-list')
+    members.add_argument('--seed-member-store',help='Read-only existing inventory; replay roles and additional fallback listings into a NEW file')
     collect = commands.add_parser("collect-sources", help="Cache bounded Workbench metadata outside the Catalog")
     collect.add_argument("output_directory")
     collect.add_argument("--limit", type=int, default=1, help="Maximum studies, defaults to 1; no raw data")
@@ -167,6 +168,7 @@ def main(argv: list[str] | None = None) -> int:
         import sys
         from .file_members import collect_members
         result=collect_members(args.output_database,analysis_roots=args.analysis_root,header_store=args.header_store,
+            seed_member_store=args.seed_member_store,
             workspaces=json.loads(Path(args.workspace_list).read_text(encoding='utf-8-sig')) if args.workspace_list else None,
             progress=lambda message:print(message,file=sys.stderr,flush=True))
         print(json.dumps(result,ensure_ascii=False,indent=2))

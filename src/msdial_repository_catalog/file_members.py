@@ -57,9 +57,9 @@ def file_role(name):
         return 'documentation', False
     if leaf.endswith(('.zip','.tar','.tar.gz','.tgz','.7z','.rar')):
         words = re.sub(r'[^a-z0-9]+',' ',leaf)
-        if re.search(r'\b(?:documentation|readme|protocol|manual|methods?)\b',words):
+        if re.search(r'\b(?:documentation|readme|protocol|manual|methods?|resources?|supplements?|reports?)\b',words):
             return 'documentation', False
-        if re.search(r'\b(?:results?|processed|annotations?|tables?|figures?)\b',words):
+        if re.search(r'\b(?:results?|processed|annotations?|tables?|figures?|normalized|matrix|quantification)\b',words):
             return 'results', False
         return 'archive_unknown', False
     if leaf.endswith(('.raw','.d','.wiff','.wiff2','.lcd','.qgd','.cdf','.baf','.tdf','.tsf','.fid')):
@@ -100,7 +100,7 @@ def _listing_rows(path):
         yield from csv.DictReader(handle,delimiter='\t')
 
 
-def collect_members(output, *, analysis_roots=(), header_store=None, workspaces=None, progress=None):
+def collect_members(output, *, analysis_roots=(), header_store=None, workspaces=None, seed_member_store=None, progress=None):
     """Write a NEW combined evidence file, preserving a supplied header store by read-only backup."""
     output = Path(output)
     output.parent.mkdir(parents=True,exist_ok=True)
@@ -110,14 +110,17 @@ def collect_members(output, *, analysis_roots=(), header_store=None, workspaces=
     connection.row_factory=sqlite3.Row
     stats={'objects':0,'members':0,'errors':[],'sources':0}
     try:
-        if header_store:
-            source=open_read_only(header_store)
+        if header_store and seed_member_store:
+            raise ValueError('Use either a header-store seed or a member-store seed')
+        if header_store or seed_member_store:
+            source=open_read_only(seed_member_store or header_store)
             try:
                 source.backup(connection)
             finally:
                 source.close()
-        connection.executescript(SQL)
-        for root in analysis_roots:
+        if not seed_member_store:
+            connection.executescript(SQL)
+        for root in (() if seed_member_store else analysis_roots):
             for repository in REPOSITORIES:
                 repo=Path(root)/repository
                 if not repo.is_dir():
@@ -206,13 +209,21 @@ def collect_members(output, *, analysis_roots=(), header_store=None, workspaces=
                             _add_member(connection,object_id,norm(row.get('path')),row.get('size') or 0,listing,digest,row)
             except (OSError,ValueError,TypeError) as error:
                 stats['errors'].append({'path':str(manifest_path),'error':str(error)})
-        for row in connection.execute("SELECT object_id FROM repository_object WHERE role IN ('archive_unknown','documentation','results')").fetchall():
+        for row in connection.execute('SELECT m.member_id,m.path,m.role,m.supported,o.name FROM member m JOIN repository_object o USING(object_id)').fetchall():
+            role,supported=file_role(row['path'] or row['name'])
+            if (role,int(supported))!=(row['role'],row['supported']):
+                connection.execute('UPDATE member SET role=?,supported=? WHERE member_id=?',(role,int(supported),row['member_id']))
+        for row in connection.execute('SELECT object_id,name,role FROM repository_object').fetchall():
+            role=file_role(row['name'])[0]
             roles={r[0] for r in connection.execute('SELECT DISTINCT role FROM member WHERE object_id=?',(row[0],))}
-            role=('spectral_archive' if roles & {'raw','converted'} else 'unsupported_spectra_archive'
+            inferred=('spectral_archive' if roles & {'raw','converted'} else 'unsupported_spectra_archive'
                   if 'converted_unsupported' in roles else 'results' if roles and roles <= {'results','documentation','auxiliary'}
                   and 'results' in roles else 'documentation' if roles and roles <= {'documentation','auxiliary'} else None)
-            if role:
+            if role in {'archive_unknown','documentation','results'} and inferred:
+                role=inferred
+            if role!=row['role']:
                 connection.execute('UPDATE repository_object SET role=? WHERE object_id=?',(role,row[0]))
+        connection.execute('DELETE FROM file_twin')
         _find_twins(connection)
         connection.commit()
         for name in ('repository_object','member','file_twin'):
@@ -260,11 +271,12 @@ class MemberStore:
         header=unit.get('raw_header') or {}
         selected={(r['url'],r['sha256'],r['member']) for r in header.get('selected_members') or []}
         by_base=defaultdict(set)
+        name_bases={basename(name) for name in names}
         for row in rows:
             by_base[basename(row['path'] or row['name'])].add(row['member_id'])
         return [{**row,'header_selected':(row['url'],row['sha256'],row['path']) in selected} for row in rows
                 if (row['url'],row['sha256'],row['path']) in selected or
-                (((row['path'] or row['name']) in names or basename(row['path'] or row['name']) in {basename(name) for name in names})
+                (((row['path'] or row['name']) in names or basename(row['path'] or row['name']) in name_bases)
                  and len(by_base[basename(row['path'] or row['name'])])==1)]
 
     def describe_unit(self,repository,accession,unit):
@@ -309,10 +321,13 @@ class MemberStore:
         raw_names=[norm(f.get('name') or f.get('path')) for f in files if f['role']=='raw']
         converted_names=[norm(f.get('name') or f.get('path')) for f in files if f['role'] in {'converted','converted_unsupported'}]
         raw_stems=Counter(basename(_stem(name)) for name in raw_names)
+        converted_by_stem=defaultdict(list)
+        for name in converted_names:
+            converted_by_stem[basename(_stem(name))].append(name)
         candidates=[{'raw':raw,'converted':converted,'status':'candidate','rule':'unique-basename-stem',
                      'note':'Not proof of identical scan data; no automatic byte saving'}
-                    for raw in raw_names for converted in converted_names
-                    if basename(_stem(raw))==basename(_stem(converted)) and raw_stems[basename(_stem(raw))]==1]
+                    for raw in raw_names if raw_stems[basename(_stem(raw))]==1
+                    for converted in converted_by_stem[basename(_stem(raw))]]
         return {'files':files,'encoding_pairs':pairs,'encoding_candidates':candidates,
                 'multiple_encodings':bool(raw_names and converted_names),
                 'download':{'declared':before,'role_filtered':after,'raw_preferred_declared_pairs':raw_preferred,

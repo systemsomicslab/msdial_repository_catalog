@@ -373,7 +373,9 @@ def build_report(
                                    for f in profile['files']}
                         old_scope=set().union(*(scope_names(u) for u in old_units))
                         info={'old_files':sorted(old_files),'new_files':sorted(new_files),
-                              'changed':old_files!=new_files,'class_decision_required':old_scope!=scope_names(payload_unit),
+                              'changed':old_files!=new_files or bool(header_info.get('class_decision_required')),
+                              'class_decision_required':old_scope!=scope_names(payload_unit) or bool(header_info.get('class_decision_required')),
+                              'observed_member_scope':header_info.get('selected_members') or [],
                               **profile}
                         record['membership']=info
                         for category,objects in profile['download'].items():
@@ -387,9 +389,10 @@ def build_report(
                                 'class_decision_required':info['class_decision_required'],
                                 'old_files':json.dumps(info['old_files'],ensure_ascii=False),
                                 'new_files':json.dumps(info['new_files'],ensure_ascii=False),
-                                'evidence':json.dumps([{'name':f.get('name'),
+                                'evidence':json.dumps({'declared_files':[{'name':f.get('name'),
                                     'source_field':f.get('source_field'),'rule':f.get('membership_rule'),
-                                    'role_evidence':f.get('role_evidence')} for f in profile['files']],ensure_ascii=False)})
+                                    'role_evidence':f.get('role_evidence')} for f in profile['files']],
+                                    'observed_scope':info['observed_member_scope']},ensure_ascii=False)})
                     jsonl.write(json.dumps(record, ensure_ascii=False, sort_keys=False) + "\n")
                     tsv.writerow(_tsv_row(record))
                     change = _pool_change(record)

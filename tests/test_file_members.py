@@ -160,3 +160,30 @@ class FileMemberTests(unittest.TestCase):
                 self.assertTrue(json.loads(details[0])['class_decision_required'])
                 self.assertEqual(con.execute('SELECT COUNT(*) FROM class_proposal').fetchone()[0],0)
             con.close()
+
+    def test_inventory_seed_replay_writes_only_a_new_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            self.fixture(root)
+            collect_members(root/'first.sqlite',analysis_roots=[root/'analysis'])
+            before=(root/'first.sqlite').read_bytes()
+            result=collect_members(root/'second.sqlite',analysis_roots=[],seed_member_store=root/'first.sqlite')
+            self.assertEqual(result['file_twin'],2)
+            self.assertEqual((root/'first.sqlite').read_bytes(),before)
+
+    def test_verified_header_members_do_not_promote_unmapped_declarations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            self.fixture(root)
+            collect_members(root/'members.sqlite',analysis_roots=[root/'analysis'])
+            store=MemberStore(root/'members.sqlite')
+            try:
+                unit={'sample_metadata':[{'raw_file':'repository-alias.mzXML'}],
+                      'raw_header':{'class_decision_required':True,'selected_members':[{
+                          'url':'https://example.org/data.zip','sha256':'a'*64,'member':'sample.raw'}]}}
+                selected=store.for_unit('metabolomics_workbench','ST000001',unit)
+                self.assertEqual(len(selected),1)
+                self.assertTrue(selected[0]['header_selected'])
+                self.assertEqual(selected[0]['path'],'sample.raw')
+            finally:
+                store.close()

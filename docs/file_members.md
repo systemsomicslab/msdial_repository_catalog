@@ -22,6 +22,11 @@ scan without searching raw trees. `collect-members --header-store headers.sqlite
 can also seed a new combined evidence store by read-only backup. It does not
 change the input header store.
 
+`--seed-member-store prior-members.sqlite` replays an existing read-only inventory
+and additional fallback listings into a NEW file, without rescanning its download
+objects. Roles and candidate twins are recomputed. It cannot be combined with a
+header-store seed.
+
 ## Objects and members
 
 `repository_object` identifies the repository/accession, download URL and known
@@ -45,6 +50,10 @@ An uninspected archive stays unknown rather than being advertised as known raw.
 vendor variant or operating system has a reader. **mzXML and mzData are metadata
 only, not supported MS-DIAL inputs.** High-confidence matching FullScan headers
 mark per-unit members as MS1-only, even inside an otherwise DDA acquisition.
+Verified header-selected members can resolve technical file references even when
+repository sample aliases differ. Unreconciled declarations then remain
+`declared_pending`, not promoted to verified inputs. This does not infer biological
+sample identity or extend a Class approval.
 
 ## Encoding relationships
 
