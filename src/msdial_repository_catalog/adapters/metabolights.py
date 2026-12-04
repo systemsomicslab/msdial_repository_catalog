@@ -42,6 +42,11 @@ class MetaboLightsAdapter:
             }
         )
 
+    def reparse_units(self, payload: dict[str, Any]) -> list[dict[str, Any]] | None:
+        from ..offline_reparse import reparse_stored
+
+        return reparse_stored(self.name, payload)
+
     def inspect_metadata(self, accession: str) -> dict[str, Any]:
         accession = accession.upper()
         study_url = f"{self.api}/studies/{accession}"

@@ -132,7 +132,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     classify_report.add_argument("--limit", type=int, help="Report only the first N studies.")
 
+    classify_report.add_argument("--source-store", help="External cached sources; offline, read-only")
+    collect = commands.add_parser("collect-sources", help="Cache bounded Workbench metadata outside the Catalog")
+    collect.add_argument("output_directory")
+    collect.add_argument("--limit", type=int, default=1, help="Maximum studies, defaults to 1; no raw data")
+    collect.add_argument("--accession", action="append")
+
     args = parser.parse_args(argv)
+    if args.command == "collect-sources":
+        import sys
+
+        from .stored_sources import collect_workbench
+
+        result = collect_workbench(args.database, args.output_directory,
+                                   limit=args.limit, accessions=args.accession,
+                                   progress=lambda message: print(message, file=sys.stderr, flush=True))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 1 if result["failures"] else 0
     if args.command == "classify-report":
         # Never construct Catalog here: its initialize() migrates and writes. The report opens the
         # file with an sqlite mode=ro URI and query_only, and takes no campaign lock.
@@ -142,6 +158,7 @@ def main(argv: list[str] | None = None) -> int:
 
         result = build_report(
             args.database, args.output_directory, repositories=args.repository, limit=args.limit,
+            source_store=args.source_store,
             progress=lambda message: print(message, file=sys.stderr, flush=True),
         )
         print(json.dumps({key: result[key] for key in (

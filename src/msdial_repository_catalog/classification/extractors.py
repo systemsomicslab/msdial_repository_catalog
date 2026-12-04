@@ -6,10 +6,9 @@ contacts a repository service, and it never joins text from two levels into one 
 
 What each repository stores, and so what can be read offline:
 
-- Metabolomics Workbench: the REST summary, the per-analysis records and the factor table. The
-  HTML detail page the crawl also read is NOT stored, and neither is the per-analysis mwTab (step 3
-  of the design). No stored field records acquisition, so a Workbench unit's acquisition is decided
-  only where its own analysis summary names one, and is otherwise Unknown: header-pending.
+- Metabolomics Workbench: REST summaries, per-analysis records and factors, plus the external
+  hashed source store when supplied. Without that store, unavailable mwTab/page evidence is not
+  invented. The mwTab is per analysis; the HTML page remains study-level text.
 - MetaboLights: the ISA study (with each assay's technologyPlatform, technologyType and
   measurementType), every assay table, and the study sample table.
 - MetaboBank: the search entry (IDF properties) and the SDRF rows; a unit's rows are the SDRF rows
@@ -262,7 +261,7 @@ def _row_text(out: UnitInput, source: str, rows: list[Mapping[str, Any]], skip: 
 def workbench(payload: Mapping[str, Any], unit: Mapping[str, Any], study: Mapping[str, Any]) -> UnitInput:
     out = UnitInput()
     metadata = payload.get("repository_metadata") or {}
-    subrecord = str(unit.get("source_subrecord_id") or "")
+    subrecord = str(unit.get("parent_source_subrecord_id") or unit.get("source_subrecord_id") or "")
     analysis = next(
         (item for item in metadata.get("analysis") or [] if str(item.get("analysis_id") or "") == subrecord),
         {},
@@ -315,9 +314,76 @@ def workbench(payload: Mapping[str, Any], unit: Mapping[str, Any], study: Mappin
     _study_text(out, study_source, "study_summary", scalar(study.get("description")))
     for text, field_name in ((title, "study_title"), (scalar(study.get("description")), "study_summary")):
         study_text_acquisition(out.evidence, study_source, field_name, text, out.instrument_names)
-    out.notes.append(WORKBENCH_ACQUISITION_NOTE)
+    stored_sources = metadata.get("stored_sources") or {}
+    for failure in metadata.get('stored_source_errors') or []:
+        if failure['identifier'] == subrecord:
+            out.notes.append('Stored source rejected for this analysis: ' + failure['error'])
+    mwtab = (stored_sources.get("mwtab") or {}).get(subrecord)
+    if mwtab:
+        _workbench_mwtab(out, mwtab, subrecord)
+        if unit.get("reparse_status") == "mwtab_samples":
+            import json
+            import re
+            from ..offline_reparse import factor_acquisition, factor_values
+
+            source = str(mwtab["url"]) + "#sha256=" + str(mwtab["sha256"])
+            for sample in unit.get("sample_metadata") or []:
+                values = sample.get("values") or {}
+                normalized = {re.sub(r"[^a-z0-9]", "", k.casefold()): str(v) for k, v in values.items()}
+                records = sample.get("factor_records") or []
+                readings = [(json.dumps(r, sort_keys=True), factor_values(r)) for r in records]
+                for raw, parsed_values in readings or [(json.dumps(values, sort_keys=True), normalized)]:
+                    out.evidence.add("acquisition_mode", "unit_structured", source,
+                        "SUBJECT_SAMPLE_FACTORS", raw, factor_acquisition(parsed_values),
+                        "acquisition.sample_factors", keep_unmapped=False)
+    else:
+        out.notes.append(WORKBENCH_ACQUISITION_NOTE)
+    detail = stored_sources.get("detail")
+    if detail:
+        from ..adapters.common import html_text
+
+        # A study page never becomes unit evidence merely because it mentions an instrument.
+        _study_text(out, detail["url"], "study detail HTML", html_text(detail["text"]))
     out.rows = [dict(item.get("values") or {}) for item in unit.get("sample_metadata") or []]
     return out
+
+
+def _workbench_mwtab(out: UnitInput, record: Mapping[str, Any], subrecord: str) -> None:
+    from ..stored_sources import parse_mwtab, validate_source
+
+    validate_source('mwtab', subrecord, str(record.get('text') or ''))
+    parsed = parse_mwtab(str(record.get("text") or ""))
+    source = str(record["url"]) + "#sha256=" + str(record["sha256"])
+    for key, parts in parsed["fields"].items():
+        raw = " ".join(parts)
+        if key in {"MS:INSTRUMENT_NAME", "MS:INSTRUMENT"}:
+            _instrument(out, "unit_structured", source, key, raw)
+        elif key == "MS:INSTRUMENT_TYPE":
+            _analyzer(out, "unit_structured", source, key, raw)
+            if instrument_class(raw) == "QqQ":
+                out.evidence.add("untargeted", "unit_structured", source, key, raw, {"false"},
+                                 "untargeted.triple_quadrupole")
+        elif key == "MS:ION_MODE":
+            out.evidence.add("ion_mode", "unit_structured", source, key, raw,
+                             ion_mode_from_field(raw), "ion_mode.field")
+        elif key in {"MS:MS_TYPE", "MS:IONIZATION_TYPE"}:
+            _ionization(out, "unit_structured", source, key, raw)
+        elif key == "CH:CHROMATOGRAPHY_TYPE":
+            _structured_separation(out, "unit_structured", source, key, raw,
+                                   "separation.chromatography_type")
+            out.evidence.add("chromatography", "unit_structured", source, key, raw,
+                             chromatography_from_declared(raw), "chromatography.declared")
+        elif key == "CH:COLUMN_NAME":
+            out.evidence.add("chromatography", "unit_structured", source, key, raw,
+                             chromatography_from_column(raw), "chromatography.column_name")
+        elif key in {"MS:MS_COMMENTS", "MS:ACQUISITION_MODE", "MS:ACQUISITION_TYPE",
+                     "MS:SCAN_TYPE", "MS:SCANNING_CYCLE", "MS:SCANNING_RANGE",
+                     "MS:SCAN_RANGE_MOVERZ", "MS:FRAGMENTATION_METHOD", "MS:COLLISION_ENERGY"}:
+            _unit_text(out, source, key, raw, ion_mode=False, separation=False)
+            if key == 'MS:FRAGMENTATION_METHOD':
+                out.evidence.add('fragmentation', 'unit_structured', source, key, raw,
+                                 fragmentation_from_field(raw), 'fragmentation.field')
+    out.notes.append("Stored per-analysis mwTab read; sample factors retained with analysis attribution.")
 
 
 def _unit_file_names(unit: Mapping[str, Any]) -> list[str]:

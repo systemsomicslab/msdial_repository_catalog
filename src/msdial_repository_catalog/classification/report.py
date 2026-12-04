@@ -45,6 +45,7 @@ from .vocabulary import HIGH_RESOLUTION_CLASSES, instrument_class
 REPORT_SCHEMA = "msdial-catalog-classify-report.v1"
 POOL_ACQUISITION = ("DDA", "DIA", "AIF", "SWATH")
 POOL_ION_MODES = ("Positive", "Negative", "Both")
+NEW_POOL_ION_MODES = (*POOL_ION_MODES, "Switching")
 POOL_FIELDS = ("separation", "acquisition_mode", "ion_mode", "untargeted")
 LEGACY_COLUMNS = (
     "separation", "chromatography", "ion_mode", "acquisition_mode", "ion_mobility", "instrument",
@@ -100,7 +101,7 @@ def new_pool(classification: Mapping[str, Resolution]) -> tuple[str | None, list
             reasons.append(f"{name} contested")
     if separation.value != "LC-MS":
         reasons.append(f"separation {separation.value}")
-    if ion_mode.value not in POOL_ION_MODES:
+    if ion_mode.value not in NEW_POOL_ION_MODES:
         reasons.append(f"ion_mode {ion_mode.value}")
     if untargeted.value == "false":
         reasons.append("untargeted false")
@@ -177,11 +178,13 @@ def classify_unit(
     payload: Mapping[str, Any],
     stored: Mapping[str, Any],
     files: Iterable[Mapping[str, Any]] = (),
+    *,
+    payload_unit: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Resolution], UnitInput, bool]:
     """Classify one stored unit from its study's stored payload. Returns the classification, the
     extractor's input and whether the payload held the unit's own record."""
     subrecord = str(stored.get("source_subrecord_id") or "")
-    payload_unit = next(
+    payload_unit = payload_unit if payload_unit is not None else next(
         (item for item in payload.get("analysis_units") or []
          if isinstance(item, dict) and str(item.get("source_subrecord_id") or "") == subrecord),
         None,
@@ -204,6 +207,29 @@ def classify_unit(
         "ion_mobility": stored.get("ion_mobility") or "Unknown",
     }
     return classify(unit_input.evidence.items(), ion_mobility_view=view), unit_input, found
+
+
+def _expanded_units(stored_units, original_payload, rebuilt_payload, repository):
+    from ..models import stable_id
+    from ..offline_reparse import matching_units
+
+    originals = original_payload.get("analysis_units") or []
+    rebuilt = rebuilt_payload.get("analysis_units") or []
+    for stored in stored_units:
+        original = next((u for u in originals if u.get("source_subrecord_id") == stored["source_subrecord_id"]), None)
+        matches = matching_units(original, rebuilt, repository) if original else []
+        if not matches:
+            # Keep the old unit's own evidence when a source is unavailable, not only its study text.
+            yield dict(stored), original
+            continue
+        for unit in matches:
+            projected = dict(stored)
+            if len(matches) > 1 or unit["source_subrecord_id"] != stored["source_subrecord_id"]:
+                projected["unit_id"] = stable_id("report-subunit", stored["unit_id"], unit["source_subrecord_id"])
+            projected["source_subrecord_id"] = unit["source_subrecord_id"]
+            projected["legacy_parent_unit_id"] = stored["unit_id"]
+            projected["label"] = unit.get("label", stored["label"])
+            yield projected, unit
 
 
 def _legacy_value(field: str, stored: Mapping[str, Any]) -> str:
@@ -229,9 +255,13 @@ def build_report(
     repositories: Iterable[str] | None = None,
     limit: int | None = None,
     progress: Any = None,
+    source_store: str | Path | None = None,
 ) -> dict[str, Any]:
     """Classify every unit of a Catalog database read-only and write the report files."""
     started = datetime.now(timezone.utc)
+    from ..stored_sources import SourceStore
+
+    sources = SourceStore(source_store) if source_store is not None else None
     output = Path(output_directory)
     output.mkdir(parents=True, exist_ok=True)
     connection = open_read_only(database)
@@ -268,20 +298,34 @@ def build_report(
                 "high_resolution", "instrument", "instrument_class", "bytes", "class_proposals", "analysis_runs",
                 "moved_by", "new_out_reasons",
                 *[f"{name}_{part}" for name in POOL_FIELDS for part in ("legacy", "new", "state", "level")],
+                "legacy_parent_unit_id",
             ])
             for index, study in enumerate(studies, start=1):
                 if progress and index % 250 == 0:
                     progress(f"{index}/{len(studies)} studies")
                 try:
                     payload = _payload(connection, study["study_id"])
+                    original_payload = payload
+                    if sources is not None:
+                        payload = sources.overlay(payload)
+                        from ..adapters import native_adapter
+
+                        rebuilt = native_adapter(study["repository"]).reparse_units(payload)
+                        if rebuilt is not None:
+                            payload = {**payload, "analysis_units": rebuilt}
                     payload_error = ""
                 except Exception as error:  # A corrupt blob is reported, not fatal.
-                    payload, payload_error = {}, f"{type(error).__name__}: {error}"
-                for stored in units_by_study.get(study["study_id"], []):
+                    payload, original_payload, payload_error = {}, {}, f"{type(error).__name__}: {error}"
+                stored_units = units_by_study.get(study["study_id"], [])
+                expanded = (_expanded_units(stored_units, original_payload, payload, study["repository"])
+                            if sources is not None else ((dict(s), None) for s in stored_units))
+                for stored, payload_unit in expanded:
                     stored = {**stored, "repository": study["repository"], "accession": study["accession"],
                               "title": study["title"], "description": study["description"]}
-                    unit_files = files.get(stored["unit_id"], [])
-                    classification, unit_input, found = classify_unit(study["repository"], payload, stored, unit_files)
+                    parent_id = stored.get("legacy_parent_unit_id", stored["unit_id"])
+                    unit_files = files.get(parent_id, [])
+                    classification, unit_input, found = classify_unit(study["repository"], payload, stored, unit_files,
+                                                                     payload_unit=payload_unit)
                     notes = list(unit_input.notes)
                     if payload_error:
                         notes.append(f"the stored payload could not be read: {payload_error}")
@@ -291,7 +335,7 @@ def build_report(
                             "study-level evidence was read"
                         )
                     record = _record(stored, classification, unit_input, notes, unit_files,
-                                     proposals[stored["unit_id"]], runs[stored["unit_id"]])
+                                     proposals[parent_id], runs[parent_id])
                     jsonl.write(json.dumps(record, ensure_ascii=False, sort_keys=False) + "\n")
                     tsv.writerow(_tsv_row(record))
                     change = _pool_change(record)
@@ -299,12 +343,19 @@ def build_report(
                         pool_tsv.writerow(_pool_row(change, record))
                     summary.add(record, classification, unit_files)
         result = summary.result()
+        if sources is not None:
+            result["workbench_acquisition"]["note"] = (
+                "Verified external sources were read where cached; missing sources remain "
+                "header-pending. The per-unit notes identify coverage. Sample-factor acquisition "
+                "sub-units carry their legacy_parent_unit_id; report IDs are not canonical DB IDs."
+            )
         result.update({
             "schema": REPORT_SCHEMA,
             "rule_version": RULE_VERSION,
             "code_version": _code_version(),
             "database": str(Path(database).resolve()),
             "database_schema_version": schema,
+            "source_store": str(Path(source_store).resolve()) if source_store is not None else None,
             "opened": "read-only (sqlite URI mode=ro, PRAGMA query_only=ON); no row written, campaign lock not taken",
             "repositories": selected or "all",
             "study_count": len(studies),
@@ -313,7 +364,7 @@ def build_report(
             "pool_rules": {
                 "declared": "separation LC-MS; acquisition DDA, DIA, AIF or SWATH; untargeted not false; ion mode Positive, Negative or Both",
                 "acquisition_unknown": "separation LC-MS; acquisition Unknown; untargeted not false; ion mode Positive, Negative or Both",
-                "new_classification": "the same rules, and none of separation, acquisition_mode, ion_mode or untargeted contested",
+                "new_classification": "the same rules, plus Switching polarity (run separately by polarity), and none of separation, acquisition_mode, ion_mode or untargeted contested",
                 "audit_comparable": "separation LC-MS (decided); acquisition DDA, DIA, AIF, SWATH or Unknown (not contested); untargeted not false (not contested); ion mode not read",
                 "source": "code-campaign scripts/campaign/plan.py _POOL_WHERE (read only)",
             },
@@ -345,6 +396,7 @@ def _record(
     new_pool_name, out_reasons = new_pool(classification)
     return {
         "unit_id": stored["unit_id"],
+        "legacy_parent_unit_id": stored.get("legacy_parent_unit_id", stored["unit_id"]),
         "repository": stored["repository"],
         "accession": stored["accession"],
         "source_subrecord_id": stored["source_subrecord_id"],
@@ -372,7 +424,7 @@ def _tsv_header() -> list[str]:
     columns = ["repository", "accession", "unit_id", "source_subrecord_id"]
     for name in FIELDS:
         columns += [f"{name}_legacy", f"{name}_new", f"{name}_state", f"{name}_level"]
-    return columns + ["legacy_pool", "new_pool", "high_resolution", "bytes", "class_proposals", "analysis_runs"]
+    return columns + ["legacy_pool", "new_pool", "high_resolution", "bytes", "class_proposals", "analysis_runs", "legacy_parent_unit_id"]
 
 
 def _legacy_for(field: str, record: Mapping[str, Any]) -> str:
@@ -388,6 +440,7 @@ def _tsv_row(record: Mapping[str, Any]) -> list[Any]:
     return row + [
         record["pool"]["legacy"] or "", record["pool"]["new"] or "", int(record["high_resolution"]),
         record["bytes"], record["dependents"]["class_proposals"], record["dependents"]["analysis_runs"],
+        record["legacy_parent_unit_id"],
     ]
 
 
@@ -424,12 +477,14 @@ def _pool_row(change: str, record: Mapping[str, Any]) -> list[Any]:
     for name in POOL_FIELDS:
         item = classification[name]
         row += [_legacy_for(name, record), item["value"], item["state"], item["level"] or ""]
+    row.append(record["legacy_parent_unit_id"])
     return row
 
 
 class _Summary:
     def __init__(self) -> None:
         self.units: Counter[str] = Counter()
+        self.legacy_units: dict[str, set[str]] = defaultdict(set)
         self.studies: dict[str, set[str]] = defaultdict(set)
         self.transitions: dict[str, dict[str, Counter[str]]] = defaultdict(lambda: defaultdict(Counter))
         self.states: dict[str, dict[str, Counter[str]]] = defaultdict(lambda: defaultdict(Counter))
@@ -450,6 +505,7 @@ class _Summary:
                    for item in files}
         repository = record["repository"]
         self.units[repository] += 1
+        self.legacy_units[repository].add(record["legacy_parent_unit_id"])
         self.studies[repository].add(record["accession"])
         for name in FIELDS:
             item = record["classification"][name]
@@ -546,6 +602,7 @@ class _Summary:
         return {
             "totals": totals,
             "units": dict(self.units),
+            "legacy_unit_count": {key: len(value) for key, value in self.legacy_units.items()},
             "studies": {key: len(value) for key, value in self.studies.items()},
             "changed_units_per_field": plain(self.changed),
             "states": plain(self.states),

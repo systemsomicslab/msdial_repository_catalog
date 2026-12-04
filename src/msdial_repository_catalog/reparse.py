@@ -85,6 +85,12 @@ def reparse_repository(
                 summary.unchanged += 1
                 continue
             study = project_to_study(rebuilt, parser_version)
+            previous = project_to_study(payload, parser_version)
+            if {u.unit_id for u in previous.analysis_units} != {u.unit_id for u in study.analysis_units}:
+                raise ValueError(
+                    "This reparse changes unit identity or membership groups; use the new-file "
+                    "schema-4 builder instead of rewriting this legacy database."
+                )
             catalog.ingest_study(study)
             summary.reparsed += 1
         except CampaignLockedError:

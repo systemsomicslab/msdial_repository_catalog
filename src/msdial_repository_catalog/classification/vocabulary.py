@@ -267,9 +267,10 @@ _ACQUISITION_TEXT: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("DDA", re.compile(
         r"\bdda\b|data[- ]dependent|\bdd[- ]?ms2\b|\bddms\b|auto ?ms/?ms|iterative ?ms/?ms"
         r"|information[- ]dependent|\bpasef\b"
+        r"|\btop[- ]?\d+\b[^.;]{0,60}\b(?:ms/?ms|ms2)\b"
     )),
     ("Product-ion only", re.compile(r"product[- ]ion scan")),
-    ("FullScan", re.compile(r"full[- ]?scan|\bms1[- ]only\b|\bscan mode\b|^scan$")),
+    ("FullScan", re.compile(r"full[- ]?(?:ms[- ]+)?scan|\bms1[- ]only\b|\bruns? (?:are |were )?ms1 data\b|\bscan mode\b|^scan$")),
 )
 
 

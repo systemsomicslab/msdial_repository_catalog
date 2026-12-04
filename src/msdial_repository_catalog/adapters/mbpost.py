@@ -30,6 +30,11 @@ class MbPostAdapter:
     def __init__(self, client: RepositoryHttpClient | None = None) -> None:
         self.client = client or RepositoryHttpClient()
 
+    def reparse_units(self, payload: dict[str, Any]) -> list[dict[str, Any]] | None:
+        from ..offline_reparse import reparse_stored
+
+        return reparse_stored(self.name, payload)
+
     def list_accessions(self) -> list[str]:
         payload = self.client.get_json(f"{self.base}/api/projects?limit=1000&offset=0")
         return sorted(str(item["mbpostId"]) for item in payload.get("list", []))

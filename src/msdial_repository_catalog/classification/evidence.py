@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Iterable, Sequence
 
-RULE_VERSION = "classification-rules-1.0.0"
+RULE_VERSION = "classification-rules-1.1.0"
 
 LEVELS: tuple[str, ...] = (
     "raw_header",

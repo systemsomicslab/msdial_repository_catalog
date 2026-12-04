@@ -33,6 +33,11 @@ class MetaboBankAdapter:
     def __init__(self, client: RepositoryHttpClient | None = None) -> None:
         self.client = client or RepositoryHttpClient()
 
+    def reparse_units(self, payload: dict[str, Any]) -> list[dict[str, Any]] | None:
+        from ..offline_reparse import reparse_stored
+
+        return reparse_stored(self.name, payload)
+
     def list_accessions(self) -> list[str]:
         result = []
         page = 1

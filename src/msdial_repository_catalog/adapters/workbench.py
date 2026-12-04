@@ -61,6 +61,10 @@ class MetabolomicsWorkbenchAdapter:
         Returns None when the payload does not carry what this needs, so the caller records the
         study as not re-parsable rather than rewriting it from nothing.
         """
+        if (payload.get("repository_metadata") or {}).get("stored_sources"):
+            from ..offline_reparse import workbench_units
+
+            return workbench_units(payload)
         metadata = payload.get("repository_metadata")
         units = payload.get("analysis_units")
         if not isinstance(metadata, dict) or not isinstance(units, list) or not units:
