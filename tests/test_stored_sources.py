@@ -160,6 +160,16 @@ class StoredSourcesTests(unittest.TestCase):
         self.assertEqual(result["acquisition_mode"].level, "unit_text")
         self.assertEqual(json.dumps(payload, sort_keys=True), before)
 
+    def test_cross_study_response_is_not_applied_to_another_study(self):
+        self.cache(MWTAB.replace('ST000001', 'ST999999'))
+        payload = self.store.overlay(workbench_payload())
+        self.assertEqual(payload['repository_metadata']['stored_sources']['mwtab'], {})
+        self.assertIn('study ID differs', payload['repository_metadata']['stored_source_errors'][0]['error'])
+
+    def test_conflicting_analysis_headers_fail_closed(self):
+        with self.assertRaisesRegex(ValueError, 'conflicting identity'):
+            self.cache(MWTAB.replace('ANALYSIS_ID:AN007548', 'ANALYSIS_ID:AN007548 ANALYSIS_ID:AN999999'))
+
     def test_study_detail_cannot_override_unit_mwtab(self):
         self.cache()
         self.cache("<html>ST000001 uses DIA acquisition</html>", "detail", "ST000001")
