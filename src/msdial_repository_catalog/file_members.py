@@ -257,13 +257,15 @@ class MemberStore:
         names=scope_names(unit)
         urls={f.get('url') or f.get('download_url') for f in unit.get('files') or []} - {None,''}
         rows=[r for r in self._studies[key] if not urls or r['url'] in urls]
+        header=unit.get('raw_header') or {}
+        selected={(r['url'],r['sha256'],r['member']) for r in header.get('selected_members') or []}
         by_base=defaultdict(set)
         for row in rows:
             by_base[basename(row['path'] or row['name'])].add(row['member_id'])
-        return [row for row in rows if ((row['path'] or row['name']) in names and
-                                       len(by_base[basename(row['path'] or row['name'])])==1) or
-                (len(by_base[basename(row['path'] or row['name'])])==1 and
-                 basename(row['path'] or row['name']) in {basename(name) for name in names})]
+        return [{**row,'header_selected':(row['url'],row['sha256'],row['path']) in selected} for row in rows
+                if (row['url'],row['sha256'],row['path']) in selected or
+                (((row['path'] or row['name']) in names or basename(row['path'] or row['name']) in {basename(name) for name in names})
+                 and len(by_base[basename(row['path'] or row['name'])])==1)]
 
     def describe_unit(self,repository,accession,unit):
         objects=defaultdict(list)
@@ -340,6 +342,9 @@ def put_unit_members(destination,store,repository,accession,unit_id,unit):
     for row in store.for_unit(repository,accession,unit):
         observations=[]
         role=row['role']
+        header=unit.get('raw_header') or {}
+        if (header.get('class_decision_required') or header.get('curated_observations')) and not row.get('header_selected'):
+            role='declared_pending'
         if has_headers:
             observations=[dict(r) for r in destination.execute(
                 'SELECT observation_id,fields_json FROM file_observation WHERE repository=? AND accession=? '
@@ -347,7 +352,7 @@ def put_unit_members(destination,store,repository,accession,unit_id,unit):
                 (repository,accession,row['url'],row['sha256'],row['path']))]
             modes={json.loads(r['fields_json'])['method'].get('value') for r in observations
                    if float(json.loads(r['fields_json'])['method'].get('confidence') or 0)>=.8}
-            if modes=={'FullScan'}:
+            if modes=={'FullScan'} and role!='declared_pending':
                 role='raw_ms1_only' if role=='raw' else role+'_ms1_only'
         destination.execute('INSERT OR IGNORE INTO unit_member VALUES(?,?,?,?)',
             (unit_id,row['member_id'],role,canonical_json({'rule':'current-unit-member-match',
