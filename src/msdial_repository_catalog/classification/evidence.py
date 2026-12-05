@@ -16,17 +16,18 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Iterable, Sequence
 
-RULE_VERSION = "classification-rules-1.1.0"
+RULE_VERSION = "classification-rules-1.2.0"
 
 LEVELS: tuple[str, ...] = (
+    "manual",
     "raw_header",
     "unit_structured",
     "unit_text",
     "study_structured",
     "study_text",
 )
-UNIT_LEVELS = frozenset(LEVELS[:3])
-STUDY_LEVELS = frozenset(LEVELS[3:])
+UNIT_LEVELS = frozenset(("manual", "raw_header", "unit_structured", "unit_text"))
+STUDY_LEVELS = frozenset(("study_structured", "study_text"))
 
 STATES: tuple[str, ...] = ("decided", "contested", "unknown")
 

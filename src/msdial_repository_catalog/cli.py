@@ -138,7 +138,23 @@ def main(argv: list[str] | None = None) -> int:
     collect.add_argument("--limit", type=int, default=1, help="Maximum studies, defaults to 1; no raw data")
     collect.add_argument("--accession", action="append")
 
+    schema4 = commands.add_parser("build-schema4", help="Build a NEW schema-4 database from read-only sources; no cutover")
+    schema4.add_argument("output_database")
+    schema4.add_argument("--source-store", required=True)
+    schema4.add_argument("--report-directory", required=True)
+    schema4.add_argument("--dependent-unit-list", action="append", default=[])
+    schema4.add_argument("--ledger", action="append", default=[])
+
     args = parser.parse_args(argv)
+    if args.command == "build-schema4":
+        import sys
+        from .schema4_build import build_schema4
+
+        result = build_schema4(args.database, args.source_store, args.output_database, args.report_directory,
+            dependent_lists=args.dependent_unit_list, ledgers=args.ledger,
+            progress=lambda message: print(message, file=sys.stderr, flush=True))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
     if args.command == "collect-sources":
         import sys
 
