@@ -86,7 +86,7 @@ def legacy_pool(unit: Mapping[str, Any]) -> str | None:
     return None
 
 
-def new_pool(classification: Mapping[str, Resolution]) -> tuple[str | None, list[str]]:
+def new_pool(classification: Mapping[str, Resolution], dispositions=()) -> tuple[str | None, list[str]]:
     """The same pools on the new classification; a contested pool field keeps a unit out.
 
     Returns the pool and, when there is none, why.
@@ -103,12 +103,19 @@ def new_pool(classification: Mapping[str, Resolution]) -> tuple[str | None, list
         reasons.append(f"separation {separation.value}")
     if ion_mode.value not in NEW_POOL_ION_MODES:
         reasons.append(f"ion_mode {ion_mode.value}")
-    if untargeted.value == "false":
+    study_only_targeted = (untargeted.value == 'false' and untargeted.level in {'study_text', 'study_structured'}
+                           and is_high_resolution(classification))
+    if untargeted.value == "false" and not study_only_targeted:
         reasons.append("untargeted false")
+    for item in dispositions:
+        if item['scope'] in {'execution', 'review'}:
+            reasons.append('disposition ' + item['code'])
     if acquisition.value not in POOL_ACQUISITION and not (acquisition.value == "Unknown" and acquisition.state == "unknown"):
         reasons.append(f"acquisition_mode {acquisition.value}")
     if reasons:
         return None, reasons
+    if study_only_targeted:
+        return 'header_pending_low_priority', []
     return ("declared" if acquisition.value in POOL_ACQUISITION else "acquisition_unknown"), []
 
 
@@ -256,12 +263,15 @@ def build_report(
     limit: int | None = None,
     progress: Any = None,
     source_store: str | Path | None = None,
+    header_store: str | Path | None = None,
 ) -> dict[str, Any]:
     """Classify every unit of a Catalog database read-only and write the report files."""
     started = datetime.now(timezone.utc)
     from ..stored_sources import SourceStore
 
     sources = SourceStore(source_store) if source_store is not None else None
+    from ..raw_headers import HeaderStore
+    headers = HeaderStore(header_store) if header_store is not None else None
     output = Path(output_directory)
     output.mkdir(parents=True, exist_ok=True)
     connection = open_read_only(database)
@@ -326,6 +336,13 @@ def build_report(
                     unit_files = files.get(parent_id, [])
                     classification, unit_input, found = classify_unit(study["repository"], payload, stored, unit_files,
                                                                      payload_unit=payload_unit)
+                    header_info = {}
+                    if headers is not None:
+                        header_evidence, header_info = headers.project(study['repository'], study['accession'],
+                            payload_unit or stored, unit_ids=[parent_id], all_units=payload.get('analysis_units') or [])
+                        classification = classify(unit_input.evidence.items() + header_evidence,
+                            ion_mobility_view={'instrument': stored.get('instrument') or '',
+                                'samples': [{'attributes': r} for r in unit_input.rows], 'files': unit_files})
                     notes = list(unit_input.notes)
                     if payload_error:
                         notes.append(f"the stored payload could not be read: {payload_error}")
@@ -336,6 +353,11 @@ def build_report(
                         )
                     record = _record(stored, classification, unit_input, notes, unit_files,
                                      proposals[parent_id], runs[parent_id])
+                    if headers is not None:
+                        record['raw_header'] = header_info
+                        pool, reasons = new_pool(classification, [*record['review_dispositions'],
+                                                                 *(header_info.get('dispositions') or [])])
+                        record['pool'].update(new=pool, new_out_reasons=reasons)
                     jsonl.write(json.dumps(record, ensure_ascii=False, sort_keys=False) + "\n")
                     tsv.writerow(_tsv_row(record))
                     change = _pool_change(record)
@@ -356,6 +378,7 @@ def build_report(
             "database": str(Path(database).resolve()),
             "database_schema_version": schema,
             "source_store": str(Path(source_store).resolve()) if source_store is not None else None,
+            "header_store": str(Path(header_store).resolve()) if header_store is not None else None,
             "opened": "read-only (sqlite URI mode=ro, PRAGMA query_only=ON); no row written, campaign lock not taken",
             "repositories": selected or "all",
             "study_count": len(studies),
@@ -365,6 +388,8 @@ def build_report(
                 "declared": "separation LC-MS; acquisition DDA, DIA, AIF or SWATH; untargeted not false; ion mode Positive, Negative or Both",
                 "acquisition_unknown": "separation LC-MS; acquisition Unknown; untargeted not false; ion mode Positive, Negative or Both",
                 "new_classification": "the same rules, plus Switching polarity (run separately by polarity), and none of separation, acquisition_mode, ion_mode or untargeted contested",
+                "study_only_targeted_hr": "study-level targeted assertions on high-resolution units remain header_pending_low_priority, not excluded",
+                "raw_header_dispositions": "execution/review dispositions prevent automatic planning; historical campaign outcomes are scoped, not new authorizations",
                 "audit_comparable": "separation LC-MS (decided); acquisition DDA, DIA, AIF, SWATH or Unknown (not contested); untargeted not false (not contested); ion mode not read",
                 "source": "code-campaign scripts/campaign/plan.py _POOL_WHERE (read only)",
             },
@@ -374,6 +399,8 @@ def build_report(
         return result
     finally:
         connection.close()
+        if headers is not None:
+            headers.close()
 
 
 def _code_version() -> str:
@@ -393,7 +420,9 @@ def _record(
 ) -> dict[str, Any]:
     legacy = {name: stored[name] for name in LEGACY_COLUMNS}
     legacy_pool_name = legacy_pool(stored)
-    new_pool_name, out_reasons = new_pool(classification)
+    review_dispositions = ([{'code':'untargeted_unresolved','scope':'review'}]
+                           if stored['untargeted'] == 0 and classification['untargeted'].state == 'unknown' else [])
+    new_pool_name, out_reasons = new_pool(classification, review_dispositions)
     return {
         "unit_id": stored["unit_id"],
         "legacy_parent_unit_id": stored.get("legacy_parent_unit_id", stored["unit_id"]),
@@ -403,6 +432,7 @@ def _record(
         "label": stored["label"],
         "legacy": legacy,
         "classification": {name: classification[name].as_dict() for name in FIELDS},
+        "review_dispositions": review_dispositions,
         "chromatographs": sorted(set(unit_input.chromatographs)),
         "notes": notes,
         "high_resolution": is_high_resolution(classification),

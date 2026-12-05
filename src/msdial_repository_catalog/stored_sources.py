@@ -145,10 +145,14 @@ class SourceStore:
         finally:
             lock.unlink()
 
-    def fetch(self, kind: str, identifier: str) -> bool:
+    def fetch(self, kind: str, identifier: str, *, retry_invalid: bool = False) -> bool:
         """Fetch one allowlisted metadata URL. Caller must hold collection_lock()."""
-        if self.read(kind, identifier) is not None:
-            return False
+        try:
+            if self.read(kind, identifier) is not None:
+                return False
+        except SourceValidationError:
+            if not retry_invalid:
+                raise
         url = source_url(kind, identifier)
         stamp = self.root / "last-request.txt"
         last = float(stamp.read_text()) if stamp.exists() else 0.0
@@ -274,3 +278,53 @@ def collect_workbench(database: str | Path, directory: str | Path, *, limit: int
     finally:
         connection.close()
     return summary
+
+
+def retry_invalid_sources(source_directory, output_directory, *, progress=None):
+    """Retry each validation-rejected response once in a NEW store; preserve the original store."""
+    import shutil
+
+    source = SourceStore(source_directory)
+    output = Path(output_directory)
+    if (source.root/'collection.lock').exists():
+        raise RuntimeError('The input source store is still being collected')
+    output.mkdir(parents=True, exist_ok=False)
+    def link_or_copy(source_path, destination):
+        # Cached objects are immutable; receipts are replaced atomically, never edited in place.
+        # Sharing their initial bytes cannot change the original when a retry replaces a receipt.
+        try:
+            os.link(source_path,destination)
+        except OSError:
+            shutil.copy2(source_path,destination)
+        return destination
+    for name in ('objects', 'receipts'):
+        shutil.copytree(source.root/name, output/name, copy_function=link_or_copy)
+    store = SourceStore(output)
+    result = {'attempted': 0, 'recovered': 0, 'failures': [], 'invalid_inputs': [], 'source_unchanged': True}
+    invalid = []
+    for path in sorted((source.root/'receipts').glob('*.json')):
+        receipt = json.loads(path.read_text(encoding='utf-8'))
+        if not receipt.get('retrieval_validation_error'):
+            continue
+        try:
+            source.read(receipt['kind'], receipt['identifier'])
+        except SourceValidationError:
+            invalid.append(receipt)
+    with store.collection_lock():
+        history = output/'retry-original-receipts'
+        history.mkdir()
+        for receipt in invalid:
+            kind, identifier = receipt['kind'], receipt['identifier']
+            result['attempted'] += 1
+            result['invalid_inputs'].append({'kind':kind, 'identifier':identifier, 'old_sha256':receipt['sha256']})
+            _atomic(history/(receipt['sha256']+'-'+hashlib.sha256(receipt['url'].encode()).hexdigest()+'.json'),
+                    json.dumps(receipt, ensure_ascii=False, indent=2).encode())
+            if progress:
+                progress(f'Retrying invalid {kind} {identifier}')
+            try:
+                store.fetch(kind, identifier, retry_invalid=True)
+                result['recovered'] += 1
+            except Exception as error:
+                result['failures'].append({'kind':kind, 'identifier':identifier, 'error':str(error)})
+            _atomic(output/'retry-summary.json', json.dumps(result, indent=2).encode())
+    return result
