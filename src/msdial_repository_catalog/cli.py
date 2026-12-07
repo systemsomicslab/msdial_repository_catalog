@@ -156,12 +156,14 @@ def main(argv: list[str] | None = None) -> int:
 
     schema4 = commands.add_parser("build-schema4", help="Build a NEW schema-4 database from read-only sources; no cutover")
     schema4.add_argument("output_database")
-    schema4.add_argument("--source-store", required=True)
+    schema4.add_argument("--source-store")
     schema4.add_argument("--report-directory", required=True)
     schema4.add_argument("--dependent-unit-list", action="append", default=[])
     schema4.add_argument("--ledger", action="append", default=[])
     schema4.add_argument('--header-store')
     schema4.add_argument('--member-store')
+    schema4.add_argument('--manual-decisions', help='Source-backed classification decisions JSON; never Class approval')
+    schema4.add_argument('--manual-decisions-only', action='store_true', help='Apply only chromatography decisions to a NEW copy of a frozen schema-4 input')
 
     args = parser.parse_args(argv)
     if args.command=='collect-members':
@@ -194,6 +196,8 @@ def main(argv: list[str] | None = None) -> int:
 
         result = build_schema4(args.database, args.source_store, args.output_database, args.report_directory,
             dependent_lists=args.dependent_unit_list, ledgers=args.ledger, header_store=args.header_store, member_store=args.member_store,
+            manual_decisions=args.manual_decisions,
+            manual_decisions_only=args.manual_decisions_only,
             progress=lambda message: print(message, file=sys.stderr, flush=True))
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
