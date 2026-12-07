@@ -13,10 +13,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .classification.engine import classify
-from .classification.evidence import RULE_VERSION
+from .classification.evidence import Evidence, RULE_VERSION, resolve
 from .classification.manual import override_evidence
 from .classification.report import _payload, classify_unit, open_read_only
 from .offline_reparse import matching_units, member_names
+from .manual_decisions import ManualDecisions
 from .stored_sources import SourceStore, SourceValidationError, _atomic, source_url, validate_source
 from .unit_identity import canonical_json, canonical_unit_id, migrate_identity, resolve_unit_id
 
@@ -128,9 +129,9 @@ def _manual_evidence(connection, unit_id):
 
 
 def _put_classification(connection, unit_id, classification, now):
-    connection.execute("DELETE FROM unit_classification WHERE unit_id=?", (unit_id,))
-    connection.execute("DELETE FROM unit_field_evidence WHERE unit_id=?", (unit_id,))
     for field, resolution in classification.items():
+        connection.execute("DELETE FROM unit_classification WHERE unit_id=? AND field=?", (unit_id, field))
+        connection.execute("DELETE FROM unit_field_evidence WHERE unit_id=? AND field=?", (unit_id, field))
         ids = []
         for evidence in resolution.evidence:
             item = evidence.as_dict()
@@ -142,8 +143,46 @@ def _put_classification(connection, unit_id, classification, now):
         connection.execute("INSERT INTO unit_classification VALUES(?,?,?,?,?,?,?,?,?,?)", (
             unit_id, field, resolution.value, resolution.level, resolution.state, RULE_VERSION,
             canonical_json(resolution.candidates), canonical_json(resolution.conflicts), canonical_json(ids), now))
-    if any(v.state == "contested" for v in classification.values()):
-        _disposition(connection, unit_id, "contested", "review", {"fields": [k for k,v in classification.items() if v.state == "contested"]})
+    from .classification.engine import FIELDS
+    contested = {r[0] for r in connection.execute(
+        "SELECT field FROM unit_classification WHERE unit_id=? AND state='contested'", (unit_id,))}
+    if contested:
+        _disposition(connection, unit_id, "contested", "review", {"fields": [f for f in FIELDS if f in contested]})
+    else:
+        connection.execute("DELETE FROM unit_disposition WHERE unit_id=? AND code='contested'", (unit_id,))
+
+
+def _apply_snapshot_decisions(connection, decisions):
+    """Change only reviewed chromatography in a frozen schema-4 input, not its other rules."""
+    from .classification.engine import _combine_chromatography
+
+    if any(record['field'] != 'chromatography' for record in decisions.records):
+        raise ValueError('Manual-decisions-only snapshot builds support chromatography only; other fields require a full source rebuild')
+    now = datetime.now(timezone.utc).isoformat()
+    targets = sorted({u for record in decisions.records for u in record['unit_ids']})
+    for unit_id in targets:
+        row = connection.execute('SELECT b.payload FROM unit_projection p JOIN source_blob b USING(source_hash) WHERE p.unit_id=?', (unit_id,)).fetchone()
+        if row is None:
+            continue  # validate() rejects historical/unknown targets without publication.
+        projected = json.loads(gzip.decompress(row[0]))
+        current = connection.execute("SELECT evidence_ids_json FROM unit_classification WHERE unit_id=? AND field='chromatography'", (unit_id,)).fetchone()
+        if current is None:
+            raise ValueError('Snapshot has no chromatography classification for a manual target')
+        evidence = []
+        for identifier in json.loads(current[0]):
+            stored = connection.execute('SELECT details_json FROM unit_field_evidence WHERE unit_id=? AND field=? AND evidence_id=?',
+                                        (unit_id, 'chromatography', identifier)).fetchone()
+            if stored is None:
+                raise ValueError('Snapshot classification references missing evidence')
+            evidence.append(Evidence(**json.loads(stored[0])))
+        manual = decisions.evidence_for(connection, unit_id)
+        resolution = resolve('chromatography', evidence + manual, combine=_combine_chromatography)
+        _put_classification(connection, unit_id, {'chromatography': resolution}, now)
+        connection.execute('UPDATE analysis_unit SET chromatography=? WHERE unit_id=?', (resolution.value, unit_id))
+        projected['chromatography'] = resolution.value
+        _put_projection(connection, unit_id, projected, now)
+    return {'projections': connection.execute('SELECT COUNT(*) FROM unit_projection').fetchone()[0],
+            'snapshot_decision_targets': len(targets), 'unrelated_fields_reclassified': False}
 
 
 def _put_projection(connection, unit_id, unit, now):
@@ -172,7 +211,7 @@ def read_projected_unit(connection, unit_id):
     return unit
 
 
-def _project_studies(connection, store, progress, headers=None, members=None):
+def _project_studies(connection, store, progress, headers=None, members=None, decisions=None):
     from .adapters import native_adapter
 
     now = datetime.now(timezone.utc).isoformat()
@@ -236,6 +275,8 @@ def _project_studies(connection, store, progress, headers=None, members=None):
                 _disposition(connection, parent, "superseded_by_subunits", "current-projection", {"child": canonical})
             classification, inputs, _ = classify_unit(study["repository"], view, unit, payload_unit=unit)
             manual = _manual_evidence(connection, canonical)
+            if decisions is not None:
+                manual += decisions.evidence_for(connection, canonical)
             header_evidence, header_info = [], {}
             if headers is not None:
                 legacy_ids = [alias['old_unit_id'] for alias, old in old_units
@@ -367,11 +408,16 @@ def validate_references(connection, *, dependent_lists=(), ledgers=()):
     return result
 
 
-def build_schema4(database, source_store, output_database, report_directory, *, dependent_lists=(), ledgers=(), header_store=None, member_store=None, progress: Callable[[str], None] | None = None):
+def build_schema4(database, source_store, output_database, report_directory, *, dependent_lists=(), ledgers=(), header_store=None, member_store=None, manual_decisions=None, manual_decisions_only=False, progress: Callable[[str], None] | None = None):
     source = Path(database).resolve()
     output = Path(output_database).resolve()
     if source == output or output.exists():
         raise FileExistsError('Schema 4 requires a NEW output file; no existing file may be replaced')
+    decisions = ManualDecisions(manual_decisions)
+    if manual_decisions_only and (manual_decisions is None or header_store is not None or member_store is not None or source_store is not None):
+        raise ValueError('Manual-decisions-only requires decisions and a frozen schema-4 input, without source/header/member stores')
+    if not manual_decisions_only and source_store is None:
+        raise ValueError('A full schema-4 build requires a source store')
     output.parent.mkdir(parents=True, exist_ok=True)
     report = Path(report_directory)
     report.mkdir(parents=True, exist_ok=True)
@@ -380,12 +426,12 @@ def build_schema4(database, source_store, output_database, report_directory, *, 
     stage = Path(stage_name)
     source_connection = open_read_only(source)
     destination = sqlite3.connect(stage)
-    store = SourceStore(source_store)
+    store = SourceStore(source_store) if source_store is not None else None
     from .raw_headers import HeaderStore, import_headers
     headers = HeaderStore(header_store) if header_store is not None else None
     from .file_members import MemberStore, import_members
     members=MemberStore(member_store) if member_store is not None else None
-    source_lock = store.collection_lock()
+    source_lock = store.collection_lock() if store is not None else None
     locked = False
     try:
         source_connection.execute('BEGIN')
@@ -393,28 +439,43 @@ def build_schema4(database, source_store, output_database, report_directory, *, 
         source_connection.backup(destination, pages=4096, sleep=0.05)
         source_connection.close()
         destination.execute('PRAGMA journal_mode=DELETE')
-        migration = migrate_identity(destination)
-        destination.executescript(SCHEMA4_SQL)
-        source_lock.__enter__()
-        locked = True
-        sources = _import_sources(destination, store)
-        header_import = import_headers(destination, headers) if headers is not None else {}
-        if members is not None:
-            import_members(destination,members)
-        projection = _project_studies(destination, store, progress, headers, members)
+        input_schema = destination.execute('SELECT MAX(version) FROM schema_info').fetchone()[0]
+        if manual_decisions_only:
+            if input_schema != 4:
+                raise ValueError('Manual-decisions-only requires schema 4')
+            destination.row_factory = sqlite3.Row
+            decisions.import_into(destination)
+            projection = _apply_snapshot_decisions(destination, decisions)
+            migration = {'performed': False, 'reason': 'frozen schema-4 snapshot'}
+            sources = json.loads(destination.execute("SELECT value_json FROM schema4_build_info WHERE key='source_manifest'").fetchone()[0])
+            header_import = {'reimported': False}
+        else:
+            migration = migrate_identity(destination)
+            destination.executescript(SCHEMA4_SQL)
+            decisions.import_into(destination)
+            source_lock.__enter__()
+            locked = True
+            sources = _import_sources(destination, store)
+            header_import = import_headers(destination, headers) if headers is not None else {}
+            if members is not None:
+                import_members(destination,members)
+            projection = _project_studies(destination, store, progress, headers, members, decisions)
+        decision_validation = decisions.validate()
         references = validate_references(destination, dependent_lists=dependent_lists, ledgers=ledgers)
         foreign_keys = [tuple(r) for r in destination.execute('PRAGMA foreign_key_check')]
         check = destination.execute('PRAGMA quick_check').fetchone()[0]
         validation = {"migration": migration, "sources": sources, "headers": header_import, "projection": projection,
+            "manual_decisions": decision_validation,
             "references": references, "foreign_key_violations": foreign_keys, "quick_check": check,
             "published": False, "cutover_performed": False}
         _atomic(report/'validation.json', json.dumps(validation, ensure_ascii=False, indent=2).encode())
         if references['unresolved'] or foreign_keys or check != 'ok':
             raise ValueError('Schema-4 validation failed; no output database published')
         now = datetime.now(timezone.utc).isoformat()
-        for key, value in {'created_at': now, 'input_schema': 3, 'output_schema': 4,
-                           'source_database': str(source), 'source_manifest': sources}.items():
-            destination.execute('INSERT INTO schema4_build_info VALUES(?,?)', (key, canonical_json(value)))
+        for key, value in {'created_at': now, 'input_schema': input_schema, 'output_schema': 4,
+                           'source_database': str(source), 'source_manifest': sources,
+                           'manual_decisions': decision_validation}.items():
+            destination.execute('INSERT OR REPLACE INTO schema4_build_info VALUES(?,?)', (key, canonical_json(value)))
         destination.execute('UPDATE schema_info SET version=4')
         destination.commit()
         destination.close()

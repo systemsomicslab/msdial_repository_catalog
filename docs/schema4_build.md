@@ -58,6 +58,61 @@ Manual overrides are retained and applied as highest-priority evidence only to
 their original canonical unit, never to newly split children. Invalid canonical
 override values fail the build; unmapped fields are retained and flagged for review.
 
+## Source-backed manual decisions
+
+`build-schema4 --manual-decisions decisions.json` adds reviewed classification
+evidence at the existing `manual` level. Keep real decisions and source documents
+outside public Git repositories. The JSON object has `schema_version: 1` and a
+`decisions` list. Each decision requires:
+
+- `decision_id`: unique review identifier;
+- `unit_ids`: nonempty list of exact, current canonical unit IDs;
+- `field` and `value`: canonical classification vocabulary, never Class;
+- `approval`: `author` and ISO `date` (`YYYY-MM-DD`);
+- `reason`: why the reviewer accepts this value;
+- `source`: `document` name, relative `path`, lowercase `sha256`, `locator`
+  (section heading), and full supporting `excerpt`;
+- optional `column`: the approved column name, only for chromatography.
+
+Source paths must stay within the decisions directory. Bytes are verified against
+the supplied SHA-256 and embedded compressed in `document_blob`. The full record
+is stored in `manual_decision`, without its local lookup path; application links
+are in `manual_decision_unit`. Evidence points to the decision ID and retains the
+column as its raw value when present. Approval, rationale and full excerpts are
+not truncated to the evidence display limit. Validation and build metadata record
+the decisions-file hash, source count and application count.
+
+No title/filename heuristic chooses a column. Existing evidence remains, including
+lower-level contradictions. Existing active manual overrides also remain evidence;
+a conflicting manual value is contested, not silently replaced. Duplicate IDs or
+unit/field assignments, invalid values, corrupt sources, and targets that are not
+current canonical projections fail the build without publishing. Decisions never
+follow aliases or propagate from historical parents to newly split children.
+Explicitly review and list each intended current scope. A rebuild requires the
+same input JSON and source bytes; neither Class authorization nor member-scope
+review dispositions are granted or cleared by a classification decision.
+
+For a narrowly reviewed chromatography correction to an existing **frozen,
+non-live schema-4 snapshot**, use:
+
+```sh
+PYTHONPATH=src python -m msdial_repository_catalog.cli \
+  --database frozen-schema4.sqlite build-schema4 new-reviewed.sqlite \
+  --manual-decisions decisions.json --manual-decisions-only \
+  --report-directory review-build-report
+```
+
+This mode backs up its input read-only, resolves only the explicitly targeted
+chromatography fields from their retained evidence plus the new manual evidence,
+and updates their projections and contested-field dispositions. It neither
+reparses sources nor reclassifies unrelated fields. Existing compressed blobs,
+instrument display spellings, aliases, Class/run rows, review status and scope
+gates remain exact; old projection blobs remain historical. No external stores
+are accepted. Other classification fields require the full schema-3/source-store
+build because their derived-field dependencies must also be replayed. Snapshot
+mode still requires a NEW output, reference validation and integrity checks; it
+is not an in-place override operation or a cutover.
+
 The builder deliberately does not implement the campaign planner, raw-header
 ingestion, file-twin reconciliation, or activation of the new Catalog. Those are
 separate steps with their own review and approval boundaries.
