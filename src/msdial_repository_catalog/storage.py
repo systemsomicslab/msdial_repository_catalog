@@ -238,7 +238,8 @@ class Catalog:
     def ingest_study(self, study: StudyRecord) -> dict[str, int | str]:
         # Every catalog update reaches the database through here -- the update job, both crawl
         # commands, ingest-json and reparse -- so this is where a campaign lock is enforced; the
-        # callers check earlier only so that a refused update contacts no repository service.
+        # callers check earlier only so that a refused update contacts no repository service. The one
+        # other writer is a files-only refresh (refresh_files.py), which enforces the lock the same way.
         action = f"the upsert of {study.repository} / {study.accession}"
         refuse_while_campaign_locked(self.path, action)
         self.initialize()
@@ -277,22 +278,9 @@ class Catalog:
                     snapshot_id, "", _json(study.source_urls),
                 ),
             )
-            self.connection.execute(
-                """
-                INSERT INTO source_snapshot(
-                    snapshot_id, study_id, source_hash, retrieved_at, parser_version,
-                    source_blob_hash, source_payload_json, source_urls_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(snapshot_id) DO UPDATE SET
-                    retrieved_at=excluded.retrieved_at,
-                    source_blob_hash=excluded.source_blob_hash,
-                    source_payload_json='',
-                    source_urls_json=excluded.source_urls_json
-                """,
-                (
-                    snapshot_id, study.study_id, source_hash, study.retrieved_at,
-                    study.parser_version, source_hash, "", _json(study.source_urls),
-                ),
+            self._store_snapshot(
+                snapshot_id, study.study_id, source_hash, study.retrieved_at,
+                study.parser_version, _json(study.source_urls),
             )
             self.connection.execute("DELETE FROM publication WHERE study_id = ?", (study.study_id,))
             for publication in _normalize_publications(study.publications):
@@ -370,9 +358,35 @@ class Catalog:
         )
         return len(raw), len(compressed)
 
+    def _store_snapshot(
+        self, snapshot_id: str, study_id: str, source_hash: str, retrieved_at: str,
+        parser_version: str, source_urls_json: str,
+    ) -> None:
+        self.connection.execute(
+            """
+            INSERT INTO source_snapshot(
+                snapshot_id, study_id, source_hash, retrieved_at, parser_version,
+                source_blob_hash, source_payload_json, source_urls_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(snapshot_id) DO UPDATE SET
+                retrieved_at=excluded.retrieved_at,
+                source_blob_hash=excluded.source_blob_hash,
+                source_payload_json='',
+                source_urls_json=excluded.source_urls_json
+            """,
+            (
+                snapshot_id, study_id, source_hash, retrieved_at, parser_version, source_hash, "",
+                source_urls_json,
+            ),
+        )
+
     def source_payload(self, repository: str, accession: str) -> dict[str, Any]:
         """Return the archived source payload from compact or legacy storage."""
         self.initialize()
+        return self._stored_payload(repository, accession)
+
+    def _stored_payload(self, repository: str, accession: str) -> dict[str, Any]:
+        """source_payload without initialize, whose script would commit the caller's transaction."""
         row = self.connection.execute(
             """
             SELECT b.encoding, b.payload, s.source_payload_json
@@ -572,12 +586,15 @@ class Catalog:
                         evidence.confidence if evidence else 1.0, evidence.note if evidence else "",
                     ),
                 )
-        for position, item in enumerate(unit.files):
-            file_id = stable_id(unit.unit_id, item.path, item.role, position)
+        self._insert_files(unit.unit_id, unit.files)
+
+    def _insert_files(self, unit_id: str, files: list[Any]) -> None:
+        for position, item in enumerate(files):
+            file_id = stable_id(unit_id, item.path, item.role, position)
             self.connection.execute(
                 "INSERT INTO raw_file VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    file_id, unit.unit_id, item.path, item.role, item.size_bytes,
+                    file_id, unit_id, item.path, item.role, item.size_bytes,
                     item.checksum, item.download_url, item.sample_id,
                 ),
             )
