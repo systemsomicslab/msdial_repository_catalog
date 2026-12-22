@@ -3,8 +3,8 @@
 A crawl rewrites a whole study and can re-key its units, which deletes their Class proposals and run
 records. These tests hold the refresh to what it promises instead: unit ids, samples, proposals and
 runs stay byte for byte, a dry run writes nothing, a second run changes nothing, a campaign lock
-refuses it, and no row or checksum is lost only because the page stopped stating it. The studies and
-file names are invented.
+refuses it, no row or checksum is lost only because the page stopped stating it, and no archive on the
+page goes unmentioned. The studies and file names are invented.
 """
 
 from __future__ import annotations
@@ -173,6 +173,76 @@ class RefreshFilesTests(unittest.TestCase):
         self.assertEqual(([], []), (unchanged["added"], unchanged["removed"]))
         self.assertEqual(["ST900001_POS_mzml.zip"], [item["path"] for item in changed["removed"]])
 
+    def about_no_unit(self, unit_id: str) -> tuple[str, str]:
+        """What a unit says of the archives that went to none, and its review status."""
+        row = self.catalog.connection.execute(
+            "SELECT warnings_json, review_status FROM analysis_unit WHERE unit_id = ?", (unit_id,)
+        ).fetchone()
+        found = [item for item in json.loads(row["warnings_json"]) if "match no analysis unit" in item]
+        return "".join(found), row["review_status"]
+
+    def test_a_main_archive_beside_qc_archives_is_named_on_every_unit(self) -> None:
+        """The study was indexed without a file. The units must not pass for complete on the QC alone."""
+        unit_ids = self.index("ST900001", modes=("POSITIVE", "NEGATIVE"))
+        self.assertEqual([("", "unreviewed")] * 2, [self.about_no_unit(item) for item in unit_ids])
+        result = self.refresh(["ST900001"], ST900001=page(
+            "ST900001", entry("ST900001_PositiveQC.zip"), entry("ST900001_NegativeQC.zip"),
+            entry("ST900001_Samples.zip", "9.6G"),
+        ))
+        self.assertEqual(["ST900001_Samples.zip"], result["studies"][0]["archives_of_no_unit"])
+        for unit_id, change, qc in zip(
+            unit_ids, result["studies"][0]["units"], ("PositiveQC", "NegativeQC"), strict=True
+        ):
+            self.assertEqual([f"ST900001_{qc}.zip"], list(self.files(unit_id)))
+            warning, status = self.about_no_unit(unit_id)
+            self.assertIn("ST900001_Samples.zip", warning)
+            self.assertEqual("needs_review", status)
+            self.assertIn(warning, change["warnings_added"])
+            self.assertEqual(["unreviewed", "needs_review"], change["review_status"])
+
+    def test_a_stored_archive_that_would_go_to_no_unit_is_kept(self) -> None:
+        """New archives named for a polarity must not take away the one archive with a checksum."""
+        modes = ("POSITIVE", "NEGATIVE")
+        entries = [entry("ST900001_mzml.zip", "2G", MD5)]
+        unit_ids = self.index("ST900001", *entries, modes=modes)
+        entries += [entry("ST900001_RP_pos.zip"), entry("ST900001_RP_neg.zip")]
+        result = self.refresh(["ST900001"], ST900001=page("ST900001", *entries))
+        for unit_id, change, own in zip(unit_ids, result["studies"][0]["units"], ("pos", "neg"), strict=True):
+            self.assertEqual(
+                {
+                    f"ST900001_RP_{own}.zip": ("raw_archive", "", int(1.5 * 1024**3)),
+                    "ST900001_mzml.zip": ("shared_raw_archive", MD5, 2 * 1024**3),
+                },
+                self.files(unit_id),
+            )
+            self.assertEqual((["ST900001_mzml.zip"], []), (change["kept_of_no_unit"], change["removed"]))
+            self.assertIn("ST900001_mzml.zip", self.about_no_unit(unit_id)[0])
+            self.assertEqual("needs_review", self.about_no_unit(unit_id)[1])
+        before = self.dump()
+        self.assertEqual(1, self.refresh(["ST900001"], ST900001=page("ST900001", *entries))["unchanged"])
+        self.assertEqual(before, self.dump())
+
+        # A crawl does not know the stored rows and drops this one, but it says so.
+        self.index("ST900001", *entries, modes=modes)
+        for unit_id in unit_ids:
+            self.assertNotIn("ST900001_mzml.zip", self.files(unit_id))
+            self.assertIn("ST900001_mzml.zip", self.about_no_unit(unit_id)[0])
+
+    def test_a_new_warning_alone_is_written_and_leaves_the_file_rows(self) -> None:
+        entries = [entry("ST900001_pos.zip", checksum=MD5), entry("ST900001_neg.zip", checksum=MD5)]
+        unit_ids = self.index("ST900001", *entries, modes=("POSITIVE", "NEGATIVE"))
+        rows = "SELECT rowid, * FROM raw_file ORDER BY rowid"
+        before = [tuple(row) for row in self.catalog.connection.execute(rows)]
+        listed = page("ST900001", *entries, entry("ST900001_more.zip"), entry("ST900001_readme.md", "1K"))
+        result = self.refresh(["ST900001"], ST900001=listed)
+        self.assertEqual(1, result["changed"])
+        self.assertEqual(["ST900001_readme.md"], result["studies"][0]["unrecognised_on_page"])
+        self.assertEqual(before, [tuple(row) for row in self.catalog.connection.execute(rows)])
+        for unit_id, unit in zip(unit_ids, result["studies"][0]["units"], strict=True):
+            self.assertEqual(2, len(unit["warnings_added"]))
+            self.assertEqual("needs_review", self.about_no_unit(unit_id)[1])
+        self.assertEqual(1, self.refresh(["ST900001"], ST900001=listed)["unchanged"])
+
     def test_a_row_the_page_no_longer_lists_is_kept_and_reported(self) -> None:
         (unit_id,) = self.index("ST900001", entry("ST900001_old.zip", checksum=MD5))
         result = self.refresh(["ST900001"], ST900001=page("ST900001", entry("ST900001_new.zip")))
@@ -188,6 +258,12 @@ class RefreshFilesTests(unittest.TestCase):
         (unit_id,) = self.index("ST900001", entry("ST900001.zip", "2G", MD5))
         before = self.dump()
         result = self.refresh(["ST900001"], ST900001=page("ST900001", entry("ST900001.zip", "2G")))
+        self.assertEqual(before, self.dump())
+        self.assertEqual(["ST900001.zip"], result["studies"][0]["units"][0]["kept_checksum"])
+
+        # Nor does a page without the size say that the archive is another one.
+        no_size = entry("ST900001.zip").split(" <b>")[0]
+        result = self.refresh(["ST900001"], ST900001=page("ST900001", no_size))
         self.assertEqual(before, self.dump())
         self.assertEqual(["ST900001.zip"], result["studies"][0]["units"][0]["kept_checksum"])
 
