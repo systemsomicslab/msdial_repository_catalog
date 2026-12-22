@@ -22,6 +22,13 @@ that names it. `download_objects` reports such an object with
 `checksum_scope: none`. Results tables, PDFs and workbooks on the same page are
 documents, not raw data, and are left out.
 
+An archive is given to a unit by the analysis id or the polarity in its name.
+Once one archive names a unit, that unit gets only the archives that do, so an
+archive whose name says neither goes to no unit. It can be the main archive
+beside QC archives named for a polarity, or an archive an earlier crawl shared
+with every unit, whose row the new crawl then drops. Every unit of the study
+names such an archive in a warning and is marked `needs_review`.
+
 Live validation: `ST000941` produced `AN001543` (normal-phase positive LC-MS)
 and `AN001544` (normal-phase negative LC-MS). That record exposes processed
 result files but no raw archive on its download page.

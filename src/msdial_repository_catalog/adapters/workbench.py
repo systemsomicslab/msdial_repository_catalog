@@ -101,7 +101,9 @@ class MetabolomicsWorkbenchAdapter:
                     "analysis unit."
                 )
             ambiguous = any(
-                "could not be assigned uniquely" in str(item) for item in warnings
+                "could not be assigned uniquely" in str(item)
+                or str(item).startswith(_UNASSIGNED_WARNING)
+                for item in warnings
             )
             rebuilt.append(
                 {
@@ -188,7 +190,8 @@ class MetabolomicsWorkbenchAdapter:
                     "untargeted": infer_untargeted(study_text, combined),
                     # needs_review used to mean only "this study had more than one unit", which was true of
                     # every multi-unit study and therefore said nothing. It now means the sample
-                    # split could not be made, or the archives could not be assigned to one unit.
+                    # split could not be made, the archives could not be assigned to one unit, or one on
+                    # the page went to none (below).
                     "review_status": "needs_review" if unpartitioned_reason or ambiguous_files else "unreviewed",
                     "sample_metadata": unit_samples,
                     "files": unit_files,
@@ -200,6 +203,11 @@ class MetabolomicsWorkbenchAdapter:
                     "warnings": warnings,
                 }
             )
+        unassigned = _unassigned_archives(archives, [unit["files"] for unit in units])
+        if unassigned:
+            for unit in units:
+                unit["warnings"].append(_unassigned_warning(unassigned))
+                unit["review_status"] = "needs_review"
         return {
             "repository": self.name,
             "accession": accession,
@@ -262,6 +270,7 @@ _SHARED_ARCHIVES_WARNING = (
 )
 _NO_ARCHIVE_WARNING = "No public raw-data archive was identified for this analysis unit."
 _NO_CHECKSUM_WARNING = "The download page declares no checksum for "
+_UNASSIGNED_WARNING = "The download page lists raw-data archives that match no analysis unit of this study: "
 
 
 def _file_warnings(files: list[dict[str, Any]], ambiguous: bool) -> list[str]:
@@ -294,6 +303,26 @@ def _partition_archives(
     if matched:
         return matched, False
     return [{**item, "role": "shared_raw_archive"} for item in archives], bool(archives)
+
+
+def _unassigned_archives(
+    archives: list[dict[str, Any]], files_of_units: list[list[dict[str, Any]]]
+) -> list[dict[str, Any]]:
+    """The archives on the page that no unit was given.
+
+    As soon as one archive names a unit's analysis id or polarity, that unit is given only those that
+    do, and an archive whose name says neither goes to no unit. It may be the study's main archive
+    beside QC archives named for a polarity, so it must not disappear without a word.
+    """
+    given = {(item["name"], item["url"]) for files in files_of_units for item in files}
+    return [item for item in archives if (item["name"], item["url"]) not in given]
+
+
+def _unassigned_warning(archives: list[dict[str, Any]]) -> str:
+    return (
+        f"{_UNASSIGNED_WARNING}{', '.join(str(item['name']) for item in archives)}. They may hold this "
+        "unit's data, so check them before running it on the files listed here."
+    )
 
 
 _POLARITY_TOKEN = re.compile(r"^(?P<mode>pos|neg)(?:itive|ative)?\d*$", re.IGNORECASE)

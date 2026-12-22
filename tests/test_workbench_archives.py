@@ -65,7 +65,10 @@ class StudyClient:
                 for index, mode in enumerate(self.modes, start=1)
             )
         if "/factors/json" in url:
-            return "local_sample_id\tS1\nfactors\tGroup:A\nraw_data\tS1.raw\n"
+            return "\n".join(
+                f"local_sample_id\t{name}\nfactors\tGroup:A\nraw_data\t{name}.raw\n"
+                for name in ("S1_POS", "S1_NEG")
+            )
         if "SetupRawDataDownload" in url:
             return self.download_page
         return "<html>untargeted LC-MS</html>"
@@ -159,6 +162,37 @@ class CrawlTests(unittest.TestCase):
         )["analysis_units"]
         self.assertEqual(["ST900005_run_pos.7z"], names(positive["files"]))
         self.assertEqual(["ST900005_run_neg.7z"], names(negative["files"]))
+
+    def test_every_unit_names_the_archives_that_went_to_none(self) -> None:
+        """Two shapes of one loss: archives that name a polarity leave the one that names none."""
+        polar = (entry("ST900008_RP_neg.zip"), entry("ST900008_RP_pos.zip"))
+        for silent in (
+            entry("ST900008_all_samples.zip", "9.6G"),  # The main archive, beside QC archives.
+            entry("ST900008_mzml.zip", checksum=MD5),  # The only archive with a checksum.
+        ):
+            name = silent.split('"')[1].rsplit("/", 1)[1]
+            payload = crawl("ST900008", page("ST900008", silent, *polar), "POSITIVE", "NEGATIVE")
+            for unit, given in zip(payload["analysis_units"], ("RP_pos", "RP_neg"), strict=True):
+                with self.subTest(silent=name, unit=unit["source_subrecord_id"]):
+                    self.assertEqual([f"ST900008_{given}.zip"], names(unit["files"]))
+                    (warning,) = [item for item in unit["warnings"] if "match no analysis unit" in item]
+                    self.assertIn(name, warning)
+                    self.assertNotIn("RP_", warning)
+                    self.assertEqual("needs_review", unit["review_status"])
+            # A re-parse derives the review status from the warnings, and must not clear this one.
+            reparsed = MetabolomicsWorkbenchAdapter(None).reparse_units(payload)
+            for before, after in zip(payload["analysis_units"], reparsed, strict=True):
+                self.assertEqual("needs_review", after["review_status"])
+                self.assertEqual(sorted(before["warnings"]), sorted(after["warnings"]))
+
+    def test_a_study_whose_archives_all_have_a_unit_is_not_marked_for_review(self) -> None:
+        for listed, modes in (
+            ([entry("ST900008_neg.zip"), entry("ST900008_pos.zip")], ("POSITIVE", "NEGATIVE")),
+            ([entry("ST900008_all.zip"), entry("ST900008_QC_pos.zip")], ("POSITIVE",)),
+        ):
+            for unit in crawl("ST900008", page("ST900008", *listed), *modes)["analysis_units"]:
+                self.assertEqual("unreviewed", unit["review_status"])
+                self.assertFalse([item for item in unit["warnings"] if "match no analysis unit" in item])
 
     def test_a_study_whose_page_lists_only_documents_still_has_no_archive(self) -> None:
         unit = crawl("ST900006", page("ST900006", entry("ST900006_AN900006_Results.txt", "374.6K")))[
