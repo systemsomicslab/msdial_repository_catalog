@@ -54,6 +54,33 @@ class NativeAdapterTests(unittest.TestCase):
         self.assertEqual(["AN1_pos.zip"], [item["name"] for item in payload["analysis_units"][0]["files"]])
         self.assertEqual("Normal phase", payload["analysis_units"][0]["chromatography"])
 
+    def test_metabolights_lists_a_study_whose_technology_is_empty(self) -> None:
+        client = FakeClient({"/studies/technology": [
+            {"accession": "MTBLS3", "technology": "UPLC-QTOF-MS/MS"},
+            {"accession": "MTBLS1", "technology": None},
+            {"accession": "MTBLS2", "technology": ""},
+            {"accession": "MTBLS5"},
+            {"accession": "MTBLS4", "technology": "NMR"},
+        ]})
+        self.assertEqual(["MTBLS1", "MTBLS2", "MTBLS3", "MTBLS5"], MetaboLightsAdapter(client).list_accessions())
+
+    def test_metabolights_reads_the_separation_from_each_assay(self) -> None:
+        """What a study listed with an empty technology holds is known only from its assays."""
+        names = ["a_MTBLS1_LC-MS_negative_reverse-phase_metabolite_profiling.txt",
+                 "a_MTBLS1_GC-MS_positive__metabolite_profiling.txt",
+                 "a_MTBLS1_NMR___metabolite_profiling.txt"]
+        client = FakeClient(
+            {
+                "/assays": {"data": {"assays": [{"filename": name} for name in names]}},
+                "/a_MTBLS1_": {"data": {"rows": [{"Sample Name": "S1"}]}},
+                "/studies/MTBLS1": {"isaInvestigation": {"studies": [{"title": "Leaf metabolomics"}]}},
+                "/FILES/": "",
+                "/s_MTBLS1.txt": "",
+            }
+        )
+        units = MetaboLightsAdapter(client).inspect_metadata("MTBLS1")["analysis_units"]
+        self.assertEqual(["LC-MS", "GC-MS", "Unknown"], [unit["separation"] for unit in units])
+
     def test_metabolights_uses_each_assay_as_an_analysis_unit(self) -> None:
         study = {
             "mtblsStudy": {"datasetLicense": "CC0"},

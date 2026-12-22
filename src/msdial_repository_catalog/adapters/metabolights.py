@@ -25,6 +25,16 @@ from .common import (
 )
 
 
+def _may_hold_chromatography(technology: Any) -> bool:
+    """Whether a listed study is worth reading: its technology names GC-MS or LC-MS, or nothing.
+
+    MetaboLights leaves the field empty for 2,353 of the 3,850 studies it listed on 2026-12-22, and
+    2,252 of those have an LC-MS or GC-MS assay by its file name. An empty field says nothing about
+    the study: it is listed, and each of its assays states its own separation when it is inspected.
+    """
+    return not str(technology or "").strip() or infer_separation(technology) in {"GC-MS", "LC-MS"}
+
+
 class MetaboLightsAdapter:
     name = "metabolights"
     api = "https://www.ebi.ac.uk/metabolights/ws"
@@ -39,7 +49,7 @@ class MetaboLightsAdapter:
             {
                 str(item["accession"])
                 for item in payload
-                if infer_separation(item.get("technology")) in {"GC-MS", "LC-MS"}
+                if _may_hold_chromatography(item.get("technology"))
             }
         )
 

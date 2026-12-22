@@ -24,6 +24,13 @@ Each ISA assay file is one analysis unit. Technical fields, samples, and raw or
 derived spectral references come from the assay. Study material and sample
 table fields add biological context without changing the assay boundary.
 
+Discovery lists a study when its `technology` names GC-MS or LC-MS, or is empty.
+The field is empty for most studies, so it cannot rule one out; a study that names
+another technology, such as NMR, is not listed. A study with an empty field and no
+GC-MS or LC-MS assay is therefore indexed too. Its units carry the separation their
+assay states (`DI-MS`, or `Unknown` for NMR, CE-MS and imaging), so no LC-MS or GC-MS
+selection returns them, and a later `unindexed` update does not read it again.
+
 Live validation: `MTBLS341` produced eight units: two GC-MS assays and six
 LC-MS assays separated by tissue/material and positive/negative polarity.
 
