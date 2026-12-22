@@ -5,6 +5,12 @@ import re
 import urllib.parse
 from typing import Any
 
+from ..class_proposal import (
+    CONVERTED_SUFFIXES,
+    PACKED_ARCHIVE_SUFFIXES,
+    UNREADABLE_SUFFIXES,
+    VENDOR_RAW_SUFFIXES,
+)
 from .common import (
     RepositoryHttpClient,
     display_field_name,
@@ -139,9 +145,9 @@ class MetabolomicsWorkbenchAdapter:
             f"{self.base}/data/DRCCStudySummary.php?Mode=SetupRawDataDownload&StudyID={accession}"
         )
         try:
-            archives = _download_files(self.client.get_text(download_url), self.base)
+            archives, unrecognised = _download_list(self.client.get_text(download_url), self.base)
         except Exception:
-            archives = []
+            archives, unrecognised = [], []
         samples = _samples(factors)
         study_text = " ".join(
             [row.get("study_title", ""), row.get("study_summary", ""), detail_text]
@@ -204,9 +210,9 @@ class MetabolomicsWorkbenchAdapter:
                 }
             )
         unassigned = _unassigned_archives(archives, [unit["files"] for unit in units])
-        if unassigned:
-            for unit in units:
-                unit["warnings"].append(_unassigned_warning(unassigned))
+        for unit in units:
+            unit["warnings"].extend(_page_warnings(unassigned, unrecognised))
+            if unassigned:
                 unit["review_status"] = "needs_review"
         return {
             "repository": self.name,
@@ -225,11 +231,15 @@ class MetabolomicsWorkbenchAdapter:
 
 # One entry of a study's download list. The checksum is optional, because the page states none for
 # many archives: this pattern used to require one, and an archive listed without it was dropped as if
-# the study had deposited nothing.
+# the study had deposited nothing. The size is optional too, for a link into the download folder.
 _DOWNLOAD_ENTRY = re.compile(
-    r'<a\s+href=["\'](?P<href>[^"\']+)["\'][^>]*>(?P<name>[^<]+)</a>\s*'
-    r'<b>\((?P<size>[^)]+)\)</b>(?:\s*\(Checksum:\s*(?P<checksum>[a-fA-F0-9]+)\s*\))?',
+    r'<a\s+href=["\'](?P<href>[^"\']+)["\'][^>]*>(?P<name>[^<]+)</a>(?:\s*<b>\((?P<size>[^)]*)\)</b>)?'
+    r'(?:\s*\(Checksum:\s*(?P<checksum>[a-fA-F0-9]+)\s*\))?',
     re.IGNORECASE,
+)
+_DOWNLOAD_FOLDER = "/studydownload/"
+_ARCHIVE_SUFFIXES = (
+    *PACKED_ARCHIVE_SUFFIXES, *VENDOR_RAW_SUFFIXES, *CONVERTED_SUFFIXES, *UNREADABLE_SUFFIXES,
 )
 # The same list carries documents: a results table per analysis (ST..._AN..._Results.txt) and the odd
 # metadata PDF or workbook. They are not raw data. Requiring a checksum had kept them out by accident.
@@ -239,30 +249,42 @@ _DOCUMENT_SUFFIXES = (
 )
 
 
-def _download_files(text: str, base: str) -> list[dict[str, Any]]:
-    """The raw archives a study's download page lists, documents left out.
+def _download_list(text: str, base: str) -> tuple[list[dict[str, Any]], list[str]]:
+    """The raw archives a study's download page lists, and the entries that are not known to be one.
 
     An archive the page states no checksum for is kept with an empty checksum and `checksum_status`
     not_declared, so a missing declaration reads as the repository's own and not as one lost here. An
     archive with a checksum has no such key: its entry is what it always was, and a re-crawl of a
-    study that did not change still reads unchanged.
+    study that did not change still reads unchanged. A size the page does not state is 0, unknown.
+
+    Documents are left out. Any other entry with a checksum is kept, as it always was. One without is
+    kept when its suffix is that of a packed or raw file, and returned by name when it is not, so the
+    units can say that it was not stored.
     """
-    files = []
+    files: list[dict[str, Any]] = []
+    unrecognised: list[str] = []
     for match in _DOWNLOAD_ENTRY.finditer(text):
-        name = html.unescape(match.group("name"))
-        if name.strip().casefold().endswith(_DOCUMENT_SUFFIXES):
+        if match["size"] is None and _DOWNLOAD_FOLDER not in match["href"].casefold():
+            continue  # The page's own navigation.
+        name = html.unescape(match["name"])
+        lowered = name.strip().casefold()
+        if lowered.endswith(_DOCUMENT_SUFFIXES):
+            continue
+        checksum = (match["checksum"] or "").lower()
+        if not checksum and not lowered.endswith(_ARCHIVE_SUFFIXES):
+            unrecognised.append(name)
             continue
         item: dict[str, Any] = {
             "name": name,
-            "size_bytes": parse_size(match.group("size")),
-            "url": urllib.parse.urljoin(base, match.group("href")),
-            "checksum": (match.group("checksum") or "").lower(),
+            "size_bytes": parse_size(match["size"] or ""),
+            "url": urllib.parse.urljoin(base, match["href"]),
+            "checksum": checksum,
             "role": "raw_archive",
         }
-        if not item["checksum"]:
+        if not checksum:
             item["checksum_status"] = "not_declared"
         files.append(item)
-    return files
+    return files, unrecognised
 
 
 _SHARED_ARCHIVES_WARNING = (
@@ -271,6 +293,7 @@ _SHARED_ARCHIVES_WARNING = (
 _NO_ARCHIVE_WARNING = "No public raw-data archive was identified for this analysis unit."
 _NO_CHECKSUM_WARNING = "The download page declares no checksum for "
 _UNASSIGNED_WARNING = "The download page lists raw-data archives that match no analysis unit of this study: "
+_UNRECOGNISED_WARNING = "The download page lists entries that were not stored, as neither an archive nor a document: "
 
 
 def _file_warnings(files: list[dict[str, Any]], ambiguous: bool) -> list[str]:
@@ -318,11 +341,17 @@ def _unassigned_archives(
     return [item for item in archives if (item["name"], item["url"]) not in given]
 
 
-def _unassigned_warning(archives: list[dict[str, Any]]) -> str:
-    return (
-        f"{_UNASSIGNED_WARNING}{', '.join(str(item['name']) for item in archives)}. They may hold this "
-        "unit's data, so check them before running it on the files listed here."
-    )
+def _page_warnings(unassigned: list[dict[str, Any]], unrecognised: list[str]) -> list[str]:
+    """What every unit of a study says about the entries of its download page that no unit was given."""
+    warnings = []
+    if unassigned:
+        warnings.append(
+            f"{_UNASSIGNED_WARNING}{', '.join(str(item['name']) for item in unassigned)}. They may hold "
+            "this unit's data, so check them before running it on the files listed here."
+        )
+    if unrecognised:
+        warnings.append(f"{_UNRECOGNISED_WARNING}{', '.join(unrecognised)}.")
+    return warnings
 
 
 _POLARITY_TOKEN = re.compile(r"^(?P<mode>pos|neg)(?:itive|ative)?\d*$", re.IGNORECASE)
