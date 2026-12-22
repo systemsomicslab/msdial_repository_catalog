@@ -308,6 +308,22 @@ class HandoffTests(unittest.TestCase):
                 handoff = self.handoff(stated, page("ST900010", entry("ST900010_a.zip", size)))
                 self.assertEqual({"ST900010_a.zip": expected}, self.statuses(handoff))
 
+    def test_a_size_one_of_the_two_pages_does_not_state_is_no_sign_of_another_file(self) -> None:
+        link = '<a href="/studydownload/ST900010_a.zip" download>ST900010_a.zip</a>'
+        for earlier, now, size in (
+            (entry("ST900010_a.zip", "2G", MD5), link, 0),
+            (f"{link} (Checksum:{MD5})", entry("ST900010_a.zip", "2G"), 2 * 1024**3),
+        ):
+            with self.subTest(now=now):
+                handoff = self.handoff(page("ST900010", earlier), page("ST900010", now))
+                self.assertEqual([(size, "")], [(item["size_bytes"], item["checksum"]) for item in handoff["files"]])
+                self.assertEqual({"ST900010_a.zip": None}, self.statuses(handoff))
+
+    def test_a_size_the_page_never_stated_does_not_hide_that_it_states_no_checksum(self) -> None:
+        link = '<a href="/studydownload/ST900010_a.zip" download>ST900010_a.zip</a>'
+        handoff = self.handoff(page("ST900010", entry("ST900010_a.zip", "2G")), page("ST900010", link))
+        self.assertEqual({"ST900010_a.zip": "not_declared"}, self.statuses(handoff))
+
 
 if __name__ == "__main__":
     unittest.main()

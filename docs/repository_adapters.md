@@ -23,7 +23,8 @@ that names it. `download_objects` reports such an object with
 not_declared` on that file's entry in `files`. A consumer needs it, because an
 empty `checksum` alone does not say whether the page stated none or the value
 was lost. The handoff leaves it out when the study lists the same URL with a
-checksum, or when an earlier snapshot did at the same size.
+checksum, or when an earlier snapshot did, unless the two stated sizes differ. A
+size that either page does not state counts as no difference.
 
 Results tables, PDFs and workbooks on the same page are
 documents, not raw data, and are left out. An entry without a checksum whose
