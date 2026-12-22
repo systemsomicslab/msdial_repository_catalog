@@ -392,6 +392,53 @@ class Catalog:
         legacy = str(row["source_payload_json"] or "{}").strip() or "{}"
         return json.loads(legacy)
 
+    def undeclared_checksums(self, repository: str, accession: str) -> set[tuple[str, str]]:
+        """(name, URL) of each file of a study whose repository page stated no checksum for it.
+
+        raw_file keeps an empty checksum, which reads the same whether the page stated none or the value
+        was lost on the way in. The adapter's word on it is checksum_status not_declared in the stored
+        payload. That word is not taken for a URL the payload also lists with a checksum, nor for one an
+        earlier snapshot listed with a checksum, unless the two stated sizes differ: a value was published
+        for that file, and the page stopped stating it. A size of 0 is unknown and differs from nothing.
+        """
+        def listed(payload: dict[str, Any]) -> list[tuple[str, str, int, str, bool]]:
+            return [
+                (
+                    str(item.get("name") or item.get("path") or ""),
+                    str(item.get("url") or item.get("download_url") or ""),
+                    int(item.get("size_bytes") or 0),
+                    str(item.get("checksum") or "").strip(),
+                    item.get("checksum_status") == "not_declared",
+                )
+                for unit in payload.get("analysis_units") or []
+                for item in unit.get("files") or []
+            ]
+
+        current = listed(self.source_payload(repository, accession))
+        marked = {(name, url): size for name, url, size, checksum, silent in current if silent and not checksum}
+        if not marked:
+            return set()
+        declared = {url for _name, url, _size, checksum, _silent in current if checksum}
+        earlier: dict[str, set[int]] = {}
+        for row in self.connection.execute(
+            "SELECT b.payload FROM source_snapshot ss JOIN source_blob b ON b.source_hash = ss.source_blob_hash "
+            "JOIN study s ON s.study_id = ss.study_id "
+            "WHERE s.repository = ? AND s.accession = ? AND b.encoding = 'gzip-json-v1'",
+            (repository, accession),
+        ):
+            for _name, url, size, checksum, _silent in listed(json.loads(gzip.decompress(row["payload"]))):
+                if checksum:
+                    earlier.setdefault(url, set()).add(size)
+
+        def published(url: str, size: int) -> bool:
+            sizes = earlier.get(url, set())
+            return bool(sizes) and (not size or size in sizes or 0 in sizes)
+
+        return {
+            (name, url) for (name, url), size in marked.items()
+            if url not in declared and not published(url, size)
+        }
+
     def compact_source_storage(
         self, *, vacuum: bool = False, batch_size: int = 100
     ) -> dict[str, Any]:
