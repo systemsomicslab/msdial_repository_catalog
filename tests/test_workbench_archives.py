@@ -8,6 +8,7 @@ accessions and file names are invented.
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +17,7 @@ from msdial_repository_catalog.adapters.workbench import (
     MetabolomicsWorkbenchAdapter,
     _download_list,
 )
+from msdial_repository_catalog.mcp_server import msdial_catalog_reanalysis_handoff
 from msdial_repository_catalog.normalize import project_to_study
 from msdial_repository_catalog.storage import Catalog
 
@@ -251,6 +253,50 @@ class CrawlTests(unittest.TestCase):
                 (item,) = catalog.download_objects([url])
         self.assertEqual([("ST900007.zip", "")], rows)
         self.assertEqual(("none", "", True), (item["checksum_scope"], item["checksum"], item["size_known"]))
+
+
+class HandoffTests(unittest.TestCase):
+    """checksum_status in the reanalysis handoff: the only way a consumer can tell silence from a loss."""
+
+    def handoff(self, *pages: str, lose: str = "") -> dict:
+        with tempfile.TemporaryDirectory() as temporary:
+            database = str(Path(temporary) / "catalog.sqlite")
+            with Catalog(database) as catalog:
+                for listed in pages:
+                    study = project_to_study(crawl("ST900010", listed), "test")
+                    catalog.ingest_study(study)
+                if lose:
+                    catalog.connection.execute("UPDATE raw_file SET checksum = '' WHERE path = ?", (lose,))
+                    catalog.connection.commit()
+            (unit,) = study.analysis_units
+            path = msdial_catalog_reanalysis_handoff(unit.unit_id, database=database)["handoff_path"]
+            handoff = json.loads(Path(path).read_text(encoding="utf-8"))
+            sidecar = json.loads(Path(handoff["file_manifest_path"]).read_text(encoding="utf-8"))
+        self.assertEqual(handoff["files"], sidecar)
+        return handoff
+
+    def statuses(self, handoff: dict) -> dict[str, str | None]:
+        return {item["path"]: item.get("checksum_status") for item in handoff["files"]}
+
+    def test_only_the_archive_the_page_states_no_checksum_for_says_so(self) -> None:
+        handoff = self.handoff(
+            page("ST900010", entry("ST900010_a.zip"), entry("ST900010_b.zip", checksum=MD5))
+        )
+        self.assertEqual({"ST900010_a.zip": "not_declared", "ST900010_b.zip": None}, self.statuses(handoff))
+        self.assertNotIn("checksum_status", handoff["files"][1])
+
+    def test_a_checksum_lost_after_the_page_was_read_is_not_called_undeclared(self) -> None:
+        listed = page("ST900010", entry("ST900010_a.zip"), entry("ST900010_b.zip", checksum=MD5))
+        handoff = self.handoff(listed, lose="ST900010_b.zip")
+        self.assertEqual({"ST900010_a.zip": "not_declared", "ST900010_b.zip": None}, self.statuses(handoff))
+        self.assertEqual(["", ""], [item["checksum"] for item in handoff["files"]])
+
+    def test_a_checksum_an_earlier_crawl_read_for_the_same_file_is_not_called_undeclared(self) -> None:
+        stated = page("ST900010", entry("ST900010_a.zip", "2G", MD5))
+        for size, expected in (("2G", None), ("3G", "not_declared")):
+            with self.subTest(size=size):
+                handoff = self.handoff(stated, page("ST900010", entry("ST900010_a.zip", size)))
+                self.assertEqual({"ST900010_a.zip": expected}, self.statuses(handoff))
 
 
 if __name__ == "__main__":
