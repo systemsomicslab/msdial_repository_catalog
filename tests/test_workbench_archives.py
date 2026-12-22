@@ -14,7 +14,7 @@ from pathlib import Path
 
 from msdial_repository_catalog.adapters.workbench import (
     MetabolomicsWorkbenchAdapter,
-    _download_files,
+    _download_list,
 )
 from msdial_repository_catalog.normalize import project_to_study
 from msdial_repository_catalog.storage import Catalog
@@ -45,6 +45,12 @@ You have selected to download data for study <b>{accession}</b>. The following d
 """
 
 
+def archives(download_page: str) -> list[dict]:
+    files, unrecognised = _download_list(download_page, BASE)
+    assert not unrecognised, unrecognised
+    return files
+
+
 def names(files: list[dict]) -> list[str]:
     return [item["name"] for item in files]
 
@@ -65,7 +71,10 @@ class StudyClient:
                 for index, mode in enumerate(self.modes, start=1)
             )
         if "/factors/json" in url:
-            return "local_sample_id\tS1\nfactors\tGroup:A\nraw_data\tS1.raw\n"
+            return "\n".join(
+                f"local_sample_id\t{name}\nfactors\tGroup:A\nraw_data\t{name}.raw\n"
+                for name in ("S1_POS", "S1_NEG")
+            )
         if "SetupRawDataDownload" in url:
             return self.download_page
         return "<html>untargeted LC-MS</html>"
@@ -89,7 +98,7 @@ class DownloadListTests(unittest.TestCase):
                     "checksum_status": "not_declared",
                 }
             ],
-            _download_files(page("ST900001", entry("ST900001_Rawdata.zip")), BASE),
+            archives(page("ST900001", entry("ST900001_Rawdata.zip"))),
         )
 
     def test_an_archive_with_a_checksum_reads_exactly_as_before(self) -> None:
@@ -104,19 +113,18 @@ class DownloadListTests(unittest.TestCase):
                     "role": "raw_archive",
                 }
             ],
-            _download_files(page("ST900001", entry("ST900001_mzml.zip", "424.5M", MD5.upper())), BASE),
+            archives(page("ST900001", entry("ST900001_mzml.zip", "424.5M", MD5.upper()))),
         )
 
     def test_a_page_may_state_a_checksum_for_some_archives_only(self) -> None:
-        files = _download_files(
+        files = archives(
             page(
                 "ST900002",
                 entry("ST900002_Rawfiles.7z", "8.2G"),
                 entry("ST900002_mzml.zip", "1.8G", MD5),
                 entry("ST900002_batch#2.tar.gz"),
                 entry("ST900002_extra.rar"),
-            ),
-            BASE,
+            )
         )
         self.assertEqual(
             [
@@ -135,8 +143,33 @@ class DownloadListTests(unittest.TestCase):
             "<a href=https://example.org/ST900003/>View processed results</a></li><li>"
             + entry("ST900003.zip"),
         )
-        self.assertEqual(["ST900003.zip"], names(_download_files(listed, BASE)))
-        self.assertEqual([], _download_files(page("ST900003"), BASE))
+        self.assertEqual(["ST900003.zip"], names(archives(listed)))
+        self.assertEqual([], archives(page("ST900003")))
+
+
+    def test_an_entry_of_unknown_kind_is_named_and_not_stored(self) -> None:
+        listed = page(
+            "ST900003", entry("ST900003.zip"), entry("ST900003_readme.md", "1K"),
+            entry("ST900003.mwTab", "9K"), entry("ST900003_S1.mzML", "80M"),
+            entry("ST900003_bundle.bin", "2G", MD5),
+        )
+        files, unrecognised = _download_list(listed, BASE)
+        # An entry with a checksum is kept whatever its suffix, unless it is a document.
+        self.assertEqual(["ST900003.zip", "ST900003_S1.mzML", "ST900003_bundle.bin"], names(files))
+        self.assertEqual(["ST900003_readme.md", "ST900003.mwTab"], unrecognised)
+
+    def test_an_archive_without_a_size_is_kept_as_one_of_unknown_size(self) -> None:
+        link = '<a href="/studydownload/ST900003_{0}.zip" download>ST900003_{0}.zip</a>'
+        files = archives(page(
+            "ST900003", link.format("a"), link.format("b") + " <b>()</b>",
+            link.format("c") + f"(Checksum:{MD5})",
+            # A link of the page's own, and one to somewhere else, are no entries of the list.
+            '<a href="/data/index.php">Overview</a>', "<a href='https://example.org/x.zip'>x.zip</a>",
+        ))
+        self.assertEqual(
+            [("ST900003_a.zip", 0, ""), ("ST900003_b.zip", 0, ""), ("ST900003_c.zip", 0, MD5)],
+            [(item["name"], item["size_bytes"], item["checksum"]) for item in files],
+        )
 
 
 class CrawlTests(unittest.TestCase):
@@ -159,6 +192,44 @@ class CrawlTests(unittest.TestCase):
         )["analysis_units"]
         self.assertEqual(["ST900005_run_pos.7z"], names(positive["files"]))
         self.assertEqual(["ST900005_run_neg.7z"], names(negative["files"]))
+
+    def test_every_unit_names_the_archives_that_went_to_none(self) -> None:
+        """Two shapes of one loss: archives that name a polarity leave the one that names none."""
+        polar = (entry("ST900008_RP_neg.zip"), entry("ST900008_RP_pos.zip"))
+        for silent in (
+            entry("ST900008_all_samples.zip", "9.6G"),  # The main archive, beside QC archives.
+            entry("ST900008_mzml.zip", checksum=MD5),  # The only archive with a checksum.
+        ):
+            name = silent.split('"')[1].rsplit("/", 1)[1]
+            payload = crawl("ST900008", page("ST900008", silent, *polar), "POSITIVE", "NEGATIVE")
+            for unit, given in zip(payload["analysis_units"], ("RP_pos", "RP_neg"), strict=True):
+                with self.subTest(silent=name, unit=unit["source_subrecord_id"]):
+                    self.assertEqual([f"ST900008_{given}.zip"], names(unit["files"]))
+                    (warning,) = [item for item in unit["warnings"] if "match no analysis unit" in item]
+                    self.assertIn(name, warning)
+                    self.assertNotIn("RP_", warning)
+                    self.assertEqual("needs_review", unit["review_status"])
+            # A re-parse derives the review status from the warnings, and must not clear this one.
+            reparsed = MetabolomicsWorkbenchAdapter(None).reparse_units(payload)
+            for before, after in zip(payload["analysis_units"], reparsed, strict=True):
+                self.assertEqual("needs_review", after["review_status"])
+                self.assertEqual(sorted(before["warnings"]), sorted(after["warnings"]))
+
+    def test_a_study_whose_archives_all_have_a_unit_is_not_marked_for_review(self) -> None:
+        for listed, modes in (
+            ([entry("ST900008_neg.zip"), entry("ST900008_pos.zip")], ("POSITIVE", "NEGATIVE")),
+            ([entry("ST900008_all.zip"), entry("ST900008_QC_pos.zip")], ("POSITIVE",)),
+        ):
+            for unit in crawl("ST900008", page("ST900008", *listed), *modes)["analysis_units"]:
+                self.assertEqual("unreviewed", unit["review_status"])
+                self.assertFalse([item for item in unit["warnings"] if "match no analysis unit" in item])
+
+    def test_every_unit_names_the_entries_that_were_not_stored(self) -> None:
+        listed = page("ST900009", entry("ST900009.zip"), entry("ST900009_readme.md", "1K"))
+        for unit in crawl("ST900009", listed, "POSITIVE", "NEGATIVE")["analysis_units"]:
+            self.assertEqual(["ST900009.zip"], names(unit["files"]))
+            (warning,) = [item for item in unit["warnings"] if "were not stored" in item]
+            self.assertIn("ST900009_readme.md", warning)
 
     def test_a_study_whose_page_lists_only_documents_still_has_no_archive(self) -> None:
         unit = crawl("ST900006", page("ST900006", entry("ST900006_AN900006_Results.txt", "374.6K")))[

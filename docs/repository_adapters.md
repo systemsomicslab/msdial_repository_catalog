@@ -20,7 +20,17 @@ archive without one is stored with an empty `checksum`, its entry in the source
 payload says `checksum_status: not_declared`, and the unit carries a warning
 that names it. `download_objects` reports such an object with
 `checksum_scope: none`. Results tables, PDFs and workbooks on the same page are
-documents, not raw data, and are left out.
+documents, not raw data, and are left out. An entry without a checksum whose
+suffix is neither an archive's, a raw file's nor a document's is not stored
+either, and every unit names it in a warning. An archive listed without a size
+has size 0, which `download_objects` reports as unknown.
+
+An archive is given to a unit by the analysis id or the polarity in its name.
+Once one archive names a unit, that unit gets only the archives that do, so an
+archive whose name says neither goes to no unit. It can be the main archive
+beside QC archives named for a polarity, or an archive an earlier crawl shared
+with every unit, whose row the new crawl then drops. Every unit of the study
+names such an archive in a warning and is marked `needs_review`.
 
 `refresh-files` updates only the file rows of named studies, for an archive the
 crawl overlooked or one deposited later:
