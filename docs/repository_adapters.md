@@ -22,6 +22,24 @@ that names it. `download_objects` reports such an object with
 `checksum_scope: none`. Results tables, PDFs and workbooks on the same page are
 documents, not raw data, and are left out.
 
+`refresh-files` updates only the file rows of named studies, for an archive the
+crawl overlooked or one deposited later:
+
+```powershell
+msdial-repository-catalog --database <catalog> refresh-files --accession ST000001
+msdial-repository-catalog --database <catalog> refresh-files --accession ST000001 --apply
+```
+
+Without `--apply` it prints the row changes and writes nothing. It reads one
+page per study and assigns the archives as a crawl does. Unit ids and technical
+fields, samples, Class proposals and run records stay as they are, which a
+re-crawl does not promise. It keeps a row the page no longer lists, and a
+checksum the page no longer states while the size is the same, and reports
+both. It refuses while a campaign lock exists, dry run included. An archive name
+may still contradict the unit's column or polarity: the assignment reads only
+the analysis id and the polarity in the name, so read the output before
+`--apply`.
+
 Live validation: `ST000941` produced `AN001543` (normal-phase positive LC-MS)
 and `AN001544` (normal-phase negative LC-MS). That record exposes processed
 result files but no raw archive on its download page.
