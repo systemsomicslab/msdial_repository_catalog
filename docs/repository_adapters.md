@@ -14,6 +14,43 @@ factors endpoint is frequently study-level and does not always identify which
 analysis owns a sample. For mixed studies, factors and shared archives are
 retained with a review warning.
 
+The download page states a checksum for some archives and none for others, and
+the same archive can lose its checksum between two crawls. Both are listed: an
+archive without one is stored with an empty `checksum`, its entry in the source
+payload says `checksum_status: not_declared`, and the unit carries a warning
+that names it. `download_objects` reports such an object with
+`checksum_scope: none`. Results tables, PDFs and workbooks on the same page are
+documents, not raw data, and are left out. An entry without a checksum whose
+suffix is neither an archive's, a raw file's nor a document's is not stored
+either, and every unit names it in a warning. An archive listed without a size
+has size 0, which `download_objects` reports as unknown.
+
+An archive is given to a unit by the analysis id or the polarity in its name.
+Once one archive names a unit, that unit gets only the archives that do, so an
+archive whose name says neither goes to no unit. It can be the main archive
+beside QC archives named for a polarity, or an archive an earlier crawl shared
+with every unit, whose row the new crawl then drops. Every unit of the study
+names such an archive in a warning and is marked `needs_review`.
+
+`refresh-files` updates only the file rows of named studies, for an archive the
+crawl overlooked or one deposited later:
+
+```powershell
+msdial-repository-catalog --database <catalog> refresh-files --accession ST000001
+msdial-repository-catalog --database <catalog> refresh-files --accession ST000001 --apply
+```
+
+Without `--apply` it prints the row changes and writes nothing. It reads one
+page per study and assigns the archives as a crawl does. Unit ids and technical
+fields, samples, Class proposals and run records stay as they are, which a
+re-crawl does not promise. It keeps a row the page no longer lists, a row whose
+archive would now go to no unit, and a checksum the page no longer states while
+the size is the same, and reports all three. It writes the warnings about the
+page and `needs_review` as a crawl does. It refuses while a campaign lock
+exists, dry run included. An archive name may still contradict the unit's
+column or polarity: the assignment reads only the analysis id and the polarity
+in the name, so read the output before `--apply`.
+
 Live validation: `ST000941` produced `AN001543` (normal-phase positive LC-MS)
 and `AN001544` (normal-phase negative LC-MS). That record exposes processed
 result files but no raw archive on its download page.

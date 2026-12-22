@@ -70,6 +70,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     reparse.add_argument("--limit", type=int)
 
+    refresh = commands.add_parser(
+        "refresh-files",
+        help=(
+            "Re-read the download page of named Metabolomics Workbench studies and update only their "
+            "file rows. Prints the row changes; writes nothing without --apply"
+        ),
+    )
+    refresh.add_argument("--accession", action="append", default=[], help="Repeat as needed.")
+    refresh.add_argument("--accession-file", help="A text file with one accession per line.")
+    refresh.add_argument("--apply", action="store_true", help="Write the changes.")
+
     search = commands.add_parser("search", help="Search local analysis units")
     for name in (
         "text", "repository", "separation", "chromatography", "ion-mode",
@@ -129,6 +140,30 @@ def main(argv: list[str] | None = None) -> int:
             )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
+    if args.command == "refresh-files":
+        import sys
+
+        from .campaign_lock import CampaignLockedError
+        from .refresh_files import refresh_files
+
+        accessions = list(args.accession)
+        if args.accession_file:
+            accessions += Path(args.accession_file).read_text(encoding="utf-8-sig").split()
+        if not accessions:
+            parser.error("refresh-files needs --accession or --accession-file")
+        if not Path(args.database).is_file():
+            parser.error(f"no catalog at {args.database}")  # Catalog() would create an empty one.
+        with Catalog(args.database) as catalog:
+            try:
+                result = refresh_files(
+                    catalog, accessions, apply=args.apply,
+                    progress=lambda message: print(message, file=sys.stderr, flush=True),
+                )
+            except CampaignLockedError as error:
+                print(str(error), file=sys.stderr)
+                return 1
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 1 if result["failed"] or result["stopped"] else 0
     if args.command == "update":
         manager = UpdateJobManager(args.database)
         manager.start(args.repository, mode=args.mode, limit=args.limit)
