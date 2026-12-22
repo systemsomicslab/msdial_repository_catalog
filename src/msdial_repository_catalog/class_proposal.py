@@ -301,8 +301,8 @@ PACKED_ARCHIVE_SUFFIXES: tuple[str, ...] = (
 # 2026-11-04). It is auxiliary: a row naming it names no sample, as a row naming a .wiff.scan does not.
 #
 # So is what MS-DIAL wrote beside a file it read: the raw file's name, "_", the start time of the run
-# (yyyyMMddHHmm, or in older Consoles the same without zero padding) and .dcl, .pai, .pai2, .rtc, .sfs
-# or _tags.xml. A .dcl may carry one more number, for one collision energy (x_202512201712_3450.dcl)
+# (yyyyMMddHHmm, or in older Consoles the same without zero padding) and .dcl, .pai, .pai2, .prf, .rtc,
+# .sfs or _tags.xml. A .dcl may carry one more number, for one collision energy (x_202512201712_3450.dcl)
 # or one MS2 level of MS-DIAL 4 (x_202512201712.0.dcl). MB-POST MPST000142 to 145 and MPST000160 list
 # these files as raw, several for each injection. A copy of a SCIEX file (x.wiff2.bak, x.wiff(1).scan)
 # is not opened either; MPST000143 lists one of each. The start time is required, so that a name is
@@ -311,7 +311,7 @@ SIDECAR_SUFFIXES: tuple[str, ...] = (".wiff2.scan", ".wiff.scan")
 AUXILIARY_SUFFIXES: tuple[str, ...] = (".timeseries.data", ".~idx2")
 _SCIEX_INDEX = re.compile(r"\.wiff2?(?:\.\d+)?\.~idx2$")
 _MSDIAL_PRODUCT = re.compile(
-    r"_20\d{6,10}(?:(?:[._]\d{1,5})?\.dcl|\.pai2?|\.rtc|\.sfs|_tags\.xml)$"
+    r"_20\d{6,10}(?:(?:[._]\d{1,5})?\.dcl|\.pai2?|\.prf|\.rtc|\.sfs|_tags\.xml)$"
 )
 _SCIEX_COPY = re.compile(r"\.wiff2?(?:\.scan)?\.bak$|\.wiff2?\(\d+\)(?:\.scan)?$")
 
