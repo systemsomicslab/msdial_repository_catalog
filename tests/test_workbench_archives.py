@@ -1,0 +1,186 @@
+"""The archives a Metabolomics Workbench download page lists, with and without a checksum.
+
+The page states a checksum for some archives and none for others. The parser used to require one, so
+an archive listed without it was dropped and the study read as having deposited nothing. The fixture
+has the page's markup: an unquoted link, a form, results tables, and the footer's link to 7-zip. Its
+accessions and file names are invented.
+"""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from msdial_repository_catalog.adapters.workbench import (
+    MetabolomicsWorkbenchAdapter,
+    _download_files,
+)
+from msdial_repository_catalog.normalize import project_to_study
+from msdial_repository_catalog.storage import Catalog
+
+BASE = "https://www.metabolomicsworkbench.org"
+MD5 = "0123456789abcdef0123456789abcdef"
+
+
+def entry(name: str, size: str = "1.5G", checksum: str = "") -> str:
+    declared = f"(Checksum:{checksum})" if checksum else ""
+    return f'<a href="/studydownload/{name}" download>{name}</a> <b>({size})</b>{declared}'
+
+
+def page(accession: str, *entries: str) -> str:
+    listed = "\n".join(f"<li>{item}</li>" for item in entries)
+    return f"""<h1>Download data</h1>
+You have selected to download data for study <b>{accession}</b>. The following data file(s) are available for download:<br/>
+<ul class="list-item">
+<li><a href=show_archive_contents.php?STUDY_ID={accession}>View archive contents</a></li>
+<li>
+<form method='post' action='show_archive_contents_link.php'>
+<input type='hidden' name='STUDY_ID' value='{accession}'>
+<input type='submit'  value='Download individual raw files'>
+</form></li>
+{listed}
+</ul>
+<li>In case you encounter problems extracting data form these files, consider using <a href=http://www.7-zip.org/>7-zip</a> to perform an integrity check (1) and to extract data from the files.</li>
+"""
+
+
+def names(files: list[dict]) -> list[str]:
+    return [item["name"] for item in files]
+
+
+class StudyClient:
+    """The four metadata responses and the download page of one study with a unit per ion mode."""
+
+    def __init__(self, accession: str, download_page: str, modes: tuple[str, ...]) -> None:
+        self.accession, self.download_page, self.modes = accession, download_page, modes
+
+    def get_text(self, url: str) -> str:
+        if "/summary/json" in url:
+            return f"study_id\t{self.accession}\nstudy_title\tFixture\nstudy_summary\tLC-MS\n"
+        if "/analysis/json" in url:
+            return "\n".join(
+                f"analysis_id\tAN{index}\nanalysis_type\tMS\nchromatography_type\tHILIC\n"
+                f"ms_instrument_name\tTOF\nion_mode\t{mode}\n"
+                for index, mode in enumerate(self.modes, start=1)
+            )
+        if "/factors/json" in url:
+            return "local_sample_id\tS1\nfactors\tGroup:A\nraw_data\tS1.raw\n"
+        if "SetupRawDataDownload" in url:
+            return self.download_page
+        return "<html>untargeted LC-MS</html>"
+
+
+def crawl(accession: str, download_page: str, *modes: str) -> dict:
+    client = StudyClient(accession, download_page, modes or ("POSITIVE",))
+    return MetabolomicsWorkbenchAdapter(client).inspect_metadata(accession)
+
+
+class DownloadListTests(unittest.TestCase):
+    def test_an_archive_without_a_checksum_is_kept_and_says_none_was_declared(self) -> None:
+        self.assertEqual(
+            [
+                {
+                    "name": "ST900001_Rawdata.zip",
+                    "size_bytes": int(1.5 * 1024**3),
+                    "url": f"{BASE}/studydownload/ST900001_Rawdata.zip",
+                    "checksum": "",
+                    "role": "raw_archive",
+                    "checksum_status": "not_declared",
+                }
+            ],
+            _download_files(page("ST900001", entry("ST900001_Rawdata.zip")), BASE),
+        )
+
+    def test_an_archive_with_a_checksum_reads_exactly_as_before(self) -> None:
+        """No new key: a re-crawl of a study that did not change must still read unchanged."""
+        self.assertEqual(
+            [
+                {
+                    "name": "ST900001_mzml.zip",
+                    "size_bytes": int(424.5 * 1024**2),
+                    "url": f"{BASE}/studydownload/ST900001_mzml.zip",
+                    "checksum": MD5,
+                    "role": "raw_archive",
+                }
+            ],
+            _download_files(page("ST900001", entry("ST900001_mzml.zip", "424.5M", MD5.upper())), BASE),
+        )
+
+    def test_a_page_may_state_a_checksum_for_some_archives_only(self) -> None:
+        files = _download_files(
+            page(
+                "ST900002",
+                entry("ST900002_Rawfiles.7z", "8.2G"),
+                entry("ST900002_mzml.zip", "1.8G", MD5),
+                entry("ST900002_batch#2.tar.gz"),
+                entry("ST900002_extra.rar"),
+            ),
+            BASE,
+        )
+        self.assertEqual(
+            [
+                ("ST900002_Rawfiles.7z", ""), ("ST900002_mzml.zip", MD5),
+                ("ST900002_batch#2.tar.gz", ""), ("ST900002_extra.rar", ""),
+            ],
+            [(item["name"], item["checksum"]) for item in files],
+        )
+
+    def test_documents_and_other_links_are_not_archives(self) -> None:
+        listed = page(
+            "ST900003",
+            entry("ST900003_AN900001_Results.txt", "35.5M"),
+            entry("ST900003_Metadata.PDF", "1.1M"),
+            entry("ST900003_identifications.xlsx", "20K"),
+            "<a href=https://example.org/ST900003/>View processed results</a></li><li>"
+            + entry("ST900003.zip"),
+        )
+        self.assertEqual(["ST900003.zip"], names(_download_files(listed, BASE)))
+        self.assertEqual([], _download_files(page("ST900003"), BASE))
+
+
+class CrawlTests(unittest.TestCase):
+    def test_the_unit_names_the_archives_no_checksum_is_declared_for(self) -> None:
+        unit = crawl(
+            "ST900004",
+            page("ST900004", entry("ST900004_a.zip"), entry("ST900004_b.zip", checksum=MD5)),
+        )["analysis_units"][0]
+        self.assertEqual(["ST900004_a.zip", "ST900004_b.zip"], names(unit["files"]))
+        (warning,) = [item for item in unit["warnings"] if "checksum" in item]
+        self.assertIn("ST900004_a.zip", warning)
+        self.assertNotIn("ST900004_b.zip", warning)
+        self.assertFalse(any("No public raw-data archive" in item for item in unit["warnings"]))
+
+    def test_archives_without_a_checksum_are_assigned_by_polarity_like_any_other(self) -> None:
+        positive, negative = crawl(
+            "ST900005",
+            page("ST900005", entry("ST900005_run_neg.7z"), entry("ST900005_run_pos.7z")),
+            "POSITIVE", "NEGATIVE",
+        )["analysis_units"]
+        self.assertEqual(["ST900005_run_pos.7z"], names(positive["files"]))
+        self.assertEqual(["ST900005_run_neg.7z"], names(negative["files"]))
+
+    def test_a_study_whose_page_lists_only_documents_still_has_no_archive(self) -> None:
+        unit = crawl("ST900006", page("ST900006", entry("ST900006_AN900006_Results.txt", "374.6K")))[
+            "analysis_units"
+        ][0]
+        self.assertEqual([], unit["files"])
+        self.assertIn("No public raw-data archive was identified for this analysis unit.", unit["warnings"])
+
+    def test_a_re_crawl_keeps_the_row_when_the_page_stops_stating_its_checksum(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            with Catalog(Path(temporary) / "catalog.sqlite") as catalog:
+                for checksum in (MD5, ""):
+                    payload = crawl("ST900007", page("ST900007", entry("ST900007.zip", checksum=checksum)))
+                    catalog.ingest_study(project_to_study(payload, "test"))
+                rows = [
+                    tuple(row) for row in catalog.connection.execute("SELECT path, checksum FROM raw_file")
+                ]
+                url = f"{BASE}/studydownload/ST900007.zip"
+                (item,) = catalog.download_objects([url])
+        self.assertEqual([("ST900007.zip", "")], rows)
+        self.assertEqual(("none", "", True), (item["checksum_scope"], item["checksum"], item["size_known"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
