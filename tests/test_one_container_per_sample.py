@@ -72,6 +72,57 @@ class VendorWinsTests(unittest.TestCase):
         self.assertEqual("raw", _roles("raw/only_vendor.d")["raw/only_vendor.d"])
 
 
+class MsDialProductTests(unittest.TestCase):
+    """MB-POST MPST000142 to 145 and MPST000160: MS-DIAL's own files, uploaded and listed as raw."""
+
+    def test_what_msdial_wrote_names_no_sample(self) -> None:
+        """The listing has a sample row for every file, so one injection was several inputs."""
+        paths = ("a.timeseries.data", "a.wiff", "a.wiff2", "a.wiff.scan", "a.wiff2.bak",
+                 "a.wiff(1).scan", "a_202512201712.dcl", "a_202512201712.pai2",
+                 "a_202512201712_tags.xml")
+        unit = normalize_analysis_unit({
+            "files": [{"path": path, "role": "raw"} for path in paths],
+            "samples": [{"sample_id": Path(path).stem, "raw_file": path} for path in paths],
+        })
+        files = {item["path"]: item for item in unit["files"]}
+        roles = {path: item["role"] for path, item in files.items()}
+
+        self.assertEqual(["a.wiff2"], [item["path"] for item in unit["analysis_inputs"]])
+        self.assertEqual(["a"], [item["sample_id"] for item in unit["samples"]])
+        self.assertEqual([], unit["analysis_input_issues"])
+        self.assertEqual(
+            {"a.wiff2": "raw", "a.wiff": "raw_alternate", "a.wiff.scan": "sidecar"},
+            {path: role for path, role in roles.items() if role != "auxiliary"},
+        )
+        self.assertNotIn("requires_conversion", files["a.wiff(1).scan"])
+        self.assertEqual(
+            {"a.wiff2"}, {item["parent_file"] for path, item in files.items() if path != "a.wiff2"}
+        )
+
+    def test_the_names_msdial_gives_its_files_for_one_injection(self) -> None:
+        for product in ("_202512201712.dcl", "_202512201712_3450.dcl", "_202512201712.0.dcl",
+                        "_202512201712.pai", "_202512201712.pai2", "_202512201712.prf",
+                        "_202512201712.rtc", "_202512201712.sfs", "_202512201712_tags.xml",
+                        "_20251115.dcl"):
+            with self.subTest(product):
+                self.assertEqual("auxiliary", _roles(f"raw/s{product}")[f"raw/s{product}"])
+
+    def test_a_date_in_the_raw_name_stays_in_the_stem(self) -> None:
+        """s_20251217.wiff2 is a common name: its .dcl belongs to it, not to a sample called s."""
+        products = [f"s_20251217_202512201744{end}" for end in (".dcl", "_3450.dcl", ".pai2", "_tags.xml")]
+        files = {item["path"]: item for item in _files("s_20251217.wiff2", *products)}
+
+        self.assertEqual("raw", files["s_20251217.wiff2"]["role"])
+        for product in products:
+            with self.subTest(product):
+                self.assertEqual("s_20251217.wiff2", files[product]["parent_file"])
+
+    def test_a_start_time_or_an_extension_alone_is_not_enough(self) -> None:
+        for path in ("s_20251220.raw", "s_202512201712.mzML", "s_202512201712.wiff", "s.dcl"):
+            with self.subTest(path):
+                self.assertEqual("raw", _roles(path)[path])
+
+
 class NoOpinionTests(unittest.TestCase):
     def test_two_equally_preferred_containers_are_left_alone(self) -> None:
         """Where nobody has stated a preference, this rule does not invent one.
