@@ -291,6 +291,16 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual({"ST900010_a.zip": "not_declared", "ST900010_b.zip": None}, self.statuses(handoff))
         self.assertEqual(["", ""], [item["checksum"] for item in handoff["files"]])
 
+    def test_a_file_another_unit_lists_with_a_checksum_is_not_called_undeclared(self) -> None:
+        payload = crawl("ST900010", page("ST900010", entry("ST900010_a.zip")), "POSITIVE", "NEGATIVE")
+        with tempfile.TemporaryDirectory() as temporary, Catalog(Path(temporary) / "catalog.sqlite") as catalog:
+            catalog.ingest_study(project_to_study(payload, "test"))
+            self.assertEqual({("ST900010_a.zip", f"{BASE}/studydownload/ST900010_a.zip")},
+                             catalog.undeclared_checksums("metabolomics_workbench", "ST900010"))
+            payload["analysis_units"][1]["files"][0].update(checksum=MD5, checksum_status="", size_bytes=1)
+            catalog.ingest_study(project_to_study(payload, "test"))
+            self.assertEqual(set(), catalog.undeclared_checksums("metabolomics_workbench", "ST900010"))
+
     def test_a_checksum_an_earlier_crawl_read_for_the_same_file_is_not_called_undeclared(self) -> None:
         stated = page("ST900010", entry("ST900010_a.zip", "2G", MD5))
         for size, expected in (("2G", None), ("3G", "not_declared")):
