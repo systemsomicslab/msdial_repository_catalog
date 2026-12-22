@@ -99,10 +99,11 @@ class MsDialProductTests(unittest.TestCase):
             {"a.wiff2"}, {item["parent_file"] for path, item in files.items() if path != "a.wiff2"}
         )
 
-    def test_every_name_msdial_gives_these_files(self) -> None:
+    def test_the_names_msdial_gives_its_files_for_one_injection(self) -> None:
         for product in ("_202512201712.dcl", "_202512201712_3450.dcl", "_202512201712.0.dcl",
-                        "_202512201712.pai", "_202512201712.pai2", "_202512201712.rtc",
-                        "_202512201712.sfs", "_202512201712_tags.xml", "_20251115.dcl"):
+                        "_202512201712.pai", "_202512201712.pai2", "_202512201712.prf",
+                        "_202512201712.rtc", "_202512201712.sfs", "_202512201712_tags.xml",
+                        "_20251115.dcl"):
             with self.subTest(product):
                 self.assertEqual("auxiliary", _roles(f"raw/s{product}")[f"raw/s{product}"])
 
