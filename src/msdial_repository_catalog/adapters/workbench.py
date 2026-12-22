@@ -173,12 +173,7 @@ class MetabolomicsWorkbenchAdapter:
                     f"raw-file names state: {len(unit_samples)} of {len(samples)} belong to this "
                     "analysis unit."
                 )
-            if ambiguous_files:
-                warnings.append(
-                    "Raw-data archives could not be assigned uniquely to this analysis_id; shared archives are retained."
-                )
-            if not unit_files:
-                warnings.append("No public raw-data archive was identified for this analysis unit.")
+            warnings.extend(_file_warnings(unit_files, ambiguous_files))
             units.append(
                 {
                     "source_subrecord_id": analysis_id,
@@ -220,22 +215,69 @@ class MetabolomicsWorkbenchAdapter:
         }
 
 
+# One entry of a study's download list. The checksum is optional, because the page states none for
+# many archives: this pattern used to require one, and an archive listed without it was dropped as if
+# the study had deposited nothing.
+_DOWNLOAD_ENTRY = re.compile(
+    r'<a\s+href=["\'](?P<href>[^"\']+)["\'][^>]*>(?P<name>[^<]+)</a>\s*'
+    r'<b>\((?P<size>[^)]+)\)</b>(?:\s*\(Checksum:\s*(?P<checksum>[a-fA-F0-9]+)\s*\))?',
+    re.IGNORECASE,
+)
+# The same list carries documents: a results table per analysis (ST..._AN..._Results.txt) and the odd
+# metadata PDF or workbook. They are not raw data. Requiring a checksum had kept them out by accident.
+_DOCUMENT_SUFFIXES = (
+    ".txt", ".csv", ".tsv", ".json", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+    ".rtf", ".htm", ".html",
+)
+
+
 def _download_files(text: str, base: str) -> list[dict[str, Any]]:
-    pattern = re.compile(
-        r'<a\s+href=["\'](?P<href>[^"\']+)["\'][^>]*>(?P<name>[^<]+)</a>\s*'
-        r'<b>\((?P<size>[^)]+)\)</b>\s*\(Checksum:(?P<checksum>[a-fA-F0-9]+)\)',
-        re.IGNORECASE,
-    )
-    return [
-        {
-            "name": html.unescape(match.group("name")),
+    """The raw archives a study's download page lists, documents left out.
+
+    An archive the page states no checksum for is kept with an empty checksum and `checksum_status`
+    not_declared, so a missing declaration reads as the repository's own and not as one lost here. An
+    archive with a checksum has no such key: its entry is what it always was, and a re-crawl of a
+    study that did not change still reads unchanged.
+    """
+    files = []
+    for match in _DOWNLOAD_ENTRY.finditer(text):
+        name = html.unescape(match.group("name"))
+        if name.strip().casefold().endswith(_DOCUMENT_SUFFIXES):
+            continue
+        item: dict[str, Any] = {
+            "name": name,
             "size_bytes": parse_size(match.group("size")),
             "url": urllib.parse.urljoin(base, match.group("href")),
-            "checksum": match.group("checksum").lower(),
+            "checksum": (match.group("checksum") or "").lower(),
             "role": "raw_archive",
         }
-        for match in pattern.finditer(text)
-    ]
+        if not item["checksum"]:
+            item["checksum_status"] = "not_declared"
+        files.append(item)
+    return files
+
+
+_SHARED_ARCHIVES_WARNING = (
+    "Raw-data archives could not be assigned uniquely to this analysis_id; shared archives are retained."
+)
+_NO_ARCHIVE_WARNING = "No public raw-data archive was identified for this analysis unit."
+_NO_CHECKSUM_WARNING = "The download page declares no checksum for "
+
+
+def _file_warnings(files: list[dict[str, Any]], ambiguous: bool) -> list[str]:
+    """What a unit's warnings say about the archives assigned to it."""
+    warnings = []
+    if ambiguous:
+        warnings.append(_SHARED_ARCHIVES_WARNING)
+    if not files:
+        warnings.append(_NO_ARCHIVE_WARNING)
+    undeclared = [str(item["name"]) for item in files if not item.get("checksum")]
+    if undeclared:
+        warnings.append(
+            f"{_NO_CHECKSUM_WARNING}{', '.join(undeclared)}; a download cannot be compared with a "
+            "value from the repository."
+        )
+    return warnings
 
 
 def _partition_archives(

@@ -14,6 +14,14 @@ factors endpoint is frequently study-level and does not always identify which
 analysis owns a sample. For mixed studies, factors and shared archives are
 retained with a review warning.
 
+The download page states a checksum for some archives and none for others, and
+the same archive can lose its checksum between two crawls. Both are listed: an
+archive without one is stored with an empty `checksum`, its entry in the source
+payload says `checksum_status: not_declared`, and the unit carries a warning
+that names it. `download_objects` reports such an object with
+`checksum_scope: none`. Results tables, PDFs and workbooks on the same page are
+documents, not raw data, and are left out.
+
 Live validation: `ST000941` produced `AN001543` (normal-phase positive LC-MS)
 and `AN001544` (normal-phase negative LC-MS). That record exposes processed
 result files but no raw archive on its download page.
