@@ -299,9 +299,21 @@ PACKED_ARCHIVE_SUFFIXES: tuple[str, ...] = (
 # no sample. MB-POST MPST000187's sample table lists one as a sample of its own, and the unit was
 # refused at its download because that "input" was not an MS-DIAL input it could find (Stage 2,
 # 2026-11-04). It is auxiliary: a row naming it names no sample, as a row naming a .wiff.scan does not.
+#
+# So is what MS-DIAL wrote beside a file it read: the raw file's name, "_", the start time of the run
+# (yyyyMMddHHmm, or in older Consoles the same without zero padding) and .dcl, .pai, .pai2, .prf, .rtc,
+# .sfs or _tags.xml. A .dcl may carry one more number, for one collision energy (x_202512201712_3450.dcl)
+# or one MS2 level of MS-DIAL 4 (x_202512201712.0.dcl). MB-POST MPST000142 to 145 and MPST000160 list
+# these files as raw, several for each injection. A copy of a SCIEX file (x.wiff2.bak, x.wiff(1).scan)
+# is not opened either; MPST000143 lists one of each. The start time is required, so that a name is
+# never read as an MS-DIAL file on its extension alone.
 SIDECAR_SUFFIXES: tuple[str, ...] = (".wiff2.scan", ".wiff.scan")
 AUXILIARY_SUFFIXES: tuple[str, ...] = (".timeseries.data", ".~idx2")
 _SCIEX_INDEX = re.compile(r"\.wiff2?(?:\.\d+)?\.~idx2$")
+_MSDIAL_PRODUCT = re.compile(
+    r"_20\d{6,10}(?:(?:[._]\d{1,5})?\.dcl|\.pai2?|\.prf|\.rtc|\.sfs|_tags\.xml)$"
+)
+_SCIEX_COPY = re.compile(r"\.wiff2?(?:\.scan)?\.bak$|\.wiff2?\(\d+\)(?:\.scan)?$")
 
 ANALYSIS_INPUT_MODEL = "one-input-per-sample.v1"
 
@@ -1187,7 +1199,11 @@ def _file_role(item: dict[str, Any], known_paths: set[str]) -> str:
     # sidecar, packed, and x.wiff.zip the alternate of an x.wiff2.zip beside it.
     path = _slashes(_file_path(item)).lstrip("/").casefold()
     path = unpacked_name(path) or path
-    if path.endswith(AUXILIARY_SUFFIXES):
+    if (
+        path.endswith(AUXILIARY_SUFFIXES)
+        or _MSDIAL_PRODUCT.search(path)
+        or _SCIEX_COPY.search(path)
+    ):
         return "auxiliary"
     if path.endswith(SIDECAR_SUFFIXES):
         return "sidecar"
@@ -1208,10 +1224,12 @@ def _primary_stem(path: str) -> str:
     """The name a SCIEX file shares with the files that travel with it, packed or not."""
     value = path.replace("\\", "/").casefold()
     value = unpacked_name(value) or value
-    # A SCIEX index, x.wiff.1.~idx2, is x.wiff's: its stem is x.
-    index = _SCIEX_INDEX.search(value)
-    if index:
-        return value[: index.start()]
+    # A SCIEX index, x.wiff.1.~idx2, is x.wiff's: its stem is x. So is the stem of what MS-DIAL
+    # wrote for x, and of a copy of x's SCIEX file.
+    for pattern in (_SCIEX_INDEX, _MSDIAL_PRODUCT, _SCIEX_COPY):
+        found = pattern.search(value)
+        if found:
+            return value[: found.start()]
     for suffix in (*AUXILIARY_SUFFIXES, *SIDECAR_SUFFIXES, ".wiff2", ".wiff"):
         if value.endswith(suffix):
             return value[: -len(suffix)]
