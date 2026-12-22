@@ -43,12 +43,13 @@ msdial-repository-catalog --database <catalog> refresh-files --accession ST00000
 Without `--apply` it prints the row changes and writes nothing. It reads one
 page per study and assigns the archives as a crawl does. Unit ids and technical
 fields, samples, Class proposals and run records stay as they are, which a
-re-crawl does not promise. It keeps a row the page no longer lists, and a
-checksum the page no longer states while the size is the same, and reports
-both. It refuses while a campaign lock exists, dry run included. An archive name
-may still contradict the unit's column or polarity: the assignment reads only
-the analysis id and the polarity in the name, so read the output before
-`--apply`.
+re-crawl does not promise. It keeps a row the page no longer lists, a row whose
+archive would now go to no unit, and a checksum the page no longer states while
+the size is the same, and reports all three. It writes the warnings about the
+page and `needs_review` as a crawl does. It refuses while a campaign lock
+exists, dry run included. An archive name may still contradict the unit's
+column or polarity: the assignment reads only the analysis id and the polarity
+in the name, so read the output before `--apply`.
 
 Live validation: `ST000941` produced `AN001543` (normal-phase positive LC-MS)
 and `AN001544` (normal-phase negative LC-MS). That record exposes processed

@@ -8,17 +8,19 @@ unit_id, so its row can be written while the unit stays what it is. A local re-p
 cannot do it either: the download page is not stored.
 
 WHAT IT WRITES. For each named study, one request reads the download page, and the archives on it are
-assigned to the stored units as a crawl assigns them. Where a unit's rows differ, its raw_file rows
-are rewritten, its warnings about archives are written anew, and review_status becomes needs_review if
-the archives can only be shared. The files are written into the stored source payload as well, as a new
-snapshot, because a re-parse rebuilds raw_file from that payload and would otherwise undo the refresh.
-Unit ids and technical fields, samples, Class proposals and run records are not written.
+assigned to the stored units as a crawl assigns them. Where a unit's rows differ, its raw_file rows are
+rewritten. Its warnings about the page are written anew, and review_status becomes needs_review if the
+archives can only be shared or if one on the page goes to no unit. The files are written into the
+stored source payload as well, as a new snapshot, because a re-parse rebuilds raw_file from that
+payload and would otherwise undo the refresh. Unit ids and technical fields, samples, Class proposals
+and run records are not written.
 
 WHAT IT DOES NOT LOSE. A row the page no longer lists is kept and reported (kept_not_on_page); a page
-that lists no archive changes nothing. A checksum the page no longer states is kept while the size it
-was declared with is the same (kept_checksum); an archive of another size is another file, and the old
-checksum does not describe it. A row is removed from a unit only when the page still lists the archive
-and a crawl would now give the unit others, such as one named for its polarity.
+that lists no archive changes nothing. A row whose archive is still on the page but would now go to no
+unit is kept and reported (kept_of_no_unit); a crawl drops it. A checksum the page no longer states is
+kept unless the page states another size than it was declared with (kept_checksum): an archive of
+another size is another file, and the old checksum does not describe it. A row is removed from a unit
+only when another unit is given its archive, such as one named for that unit's polarity.
 """
 
 from __future__ import annotations
@@ -72,14 +74,16 @@ def refresh_files(
                 _study_row(catalog, adapter.name, accession)  # An unknown accession costs no request.
                 if index and pause_seconds:
                     time.sleep(pause_seconds)
-                archives = adapter.list_archives(accession)
+                archives, unrecognised = adapter.list_archives(accession)
                 if apply:
                     with catalog.connection:
                         catalog.connection.execute("BEGIN IMMEDIATE")
                         refuse_while_campaign_locked(catalog.path, f"the file refresh of {accession}")
-                        study = _refresh_study(catalog, adapter, accession, archives, write=True)
+                        study = _refresh_study(
+                            catalog, adapter, accession, archives, unrecognised, write=True
+                        )
                 else:
-                    study = _refresh_study(catalog, adapter, accession, archives, write=False)
+                    study = _refresh_study(catalog, adapter, accession, archives, unrecognised, write=False)
             except CampaignLockedError as error:
                 stopped = str(error)
                 break
@@ -105,13 +109,14 @@ def _refresh_study(
     adapter: MetabolomicsWorkbenchAdapter,
     accession: str,
     archives: list[dict[str, Any]],
+    unrecognised: list[str],
     *,
     write: bool,
 ) -> dict[str, Any]:
     study = _study_row(catalog, adapter.name, accession)
     result: dict[str, Any] = {
         "accession": accession, "status": "unchanged", "archives_on_page": len(archives),
-        "archives_of_no_unit": [], "units": [],
+        "archives_of_no_unit": [], "unrecognised_on_page": unrecognised, "units": [],
     }
     if not archives:
         return {**result, "status": "no_archive_on_page"}
@@ -134,15 +139,15 @@ def _refresh_study(
         raise ValueError(f"The stored source payload of {accession} does not describe its indexed units.")
 
     on_page = {(item["name"], item["url"]) for item in archives}
-    used: set[tuple[str, str]] = set()
+    assigned, unassigned = adapter.assign_archives(units, archives)
+    result["archives_of_no_unit"] = sorted(item["name"] for item in unassigned)
     changed = False
-    for index, (listed, ambiguous) in enumerate(adapter.assign_archives(units, archives)):
+    for index, (listed, ambiguous) in enumerate(assigned):
         unit_id = unit_ids[index]
         rows = [dict(row) for row in catalog.connection.execute(
             f"SELECT {', '.join(_FIELDS)} FROM raw_file WHERE unit_id = ? ORDER BY rowid", (unit_id,)
         )]
-        files, kept_checksum, kept_rows = _merge(listed, rows, on_page)
-        used.update((item["name"], item["url"]) for item in files)
+        files, kept = _merge(listed, rows, on_page, unassigned)
         records = [_file_from_payload(item) for item in files]
         before = {(row["path"], row["download_url"]): row for row in rows}
         after = {
@@ -150,6 +155,10 @@ def _refresh_study(
             for item in records
         }
         row = stored[unit_id]
+        read = (files, ambiguous, unassigned, unrecognised)
+        old_warnings = json.loads(row["warnings_json"])
+        warnings = adapter.replace_file_warnings(old_warnings, *read)
+        review_status = "needs_review" if ambiguous or unassigned else row["review_status"]
         unit_change: dict[str, Any] = {
             "unit_id": unit_id,
             "source_subrecord_id": row["source_subrecord_id"],
@@ -168,33 +177,33 @@ def _refresh_study(
                 }}
                 for key in after if key in before and before[key] != after[key]
             ],
-            "kept_checksum": kept_checksum,
-            "kept_not_on_page": kept_rows,
+            **kept,
+            "warnings_added": [item for item in warnings if item not in old_warnings],
+            "warnings_removed": [item for item in old_warnings if item not in warnings],
+            "review_status": [row["review_status"], review_status],
         }
         result["units"].append(unit_change)
-        if not (unit_change["added"] or unit_change["removed"] or unit_change["changed"]):
+        rows_differ = bool(unit_change["added"] or unit_change["removed"] or unit_change["changed"])
+        if not (
+            rows_differ or unit_change["warnings_added"] or unit_change["warnings_removed"]
+            or review_status != row["review_status"]
+        ):
             continue
         changed = True
         units[index] = {
             **units[index],
-            "files": files,
-            "warnings": adapter.replace_file_warnings(
-                list(units[index].get("warnings") or []), files, ambiguous
-            ),
-            **({"review_status": "needs_review"} if ambiguous else {}),
+            **({"files": files} if rows_differ else {}),
+            "warnings": adapter.replace_file_warnings(list(units[index].get("warnings") or []), *read),
+            **({"review_status": "needs_review"} if ambiguous or unassigned else {}),
         }
         if write:
-            catalog.connection.execute("DELETE FROM raw_file WHERE unit_id = ?", (unit_id,))
-            catalog._insert_files(unit_id, records)
+            if rows_differ:
+                catalog.connection.execute("DELETE FROM raw_file WHERE unit_id = ?", (unit_id,))
+                catalog._insert_files(unit_id, records)
             catalog.connection.execute(
                 "UPDATE analysis_unit SET warnings_json = ?, review_status = ? WHERE unit_id = ?",
-                (
-                    _json(adapter.replace_file_warnings(json.loads(row["warnings_json"]), files, ambiguous)),
-                    "needs_review" if ambiguous else row["review_status"],
-                    unit_id,
-                ),
+                (_json(warnings), review_status, unit_id),
             )
-    result["archives_of_no_unit"] = sorted(name for name, url in on_page - used)
     if changed:
         result["status"] = "changed"
         if write:
@@ -203,27 +212,41 @@ def _refresh_study(
 
 
 def _merge(
-    listed: list[dict[str, Any]], rows: list[dict[str, Any]], on_page: set[tuple[str, str]]
-) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+    listed: list[dict[str, Any]],
+    rows: list[dict[str, Any]],
+    on_page: set[tuple[str, str]],
+    unassigned: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
     """The unit's files: what the page gives it, with what the stored rows know and the page does not."""
     stored = {(row["path"], row["download_url"]): row for row in rows}
-    files, kept_checksum, kept_rows = [], [], []
-    for item in listed:
-        row = stored.get((item["name"], item["url"]))
-        if row and row["checksum"] and not item["checksum"] and row["size_bytes"] == item["size_bytes"]:
-            item = {key: value for key, value in item.items() if key != "checksum_status"}
+    of_no_unit = {(item["name"], item["url"]): item for item in unassigned}
+    kept: dict[str, list[str]] = {"kept_checksum": [], "kept_not_on_page": [], "kept_of_no_unit": []}
+
+    def known(item: dict[str, Any], row: dict[str, Any] | None) -> dict[str, Any]:
+        """The page's entry, with the size and the checksum it no longer states."""
+        if row is None:
+            return item
+        item = {**item, "size_bytes": item["size_bytes"] or row["size_bytes"]}
+        if row["checksum"] and not item["checksum"] and row["size_bytes"] == item["size_bytes"]:
+            kept["kept_checksum"].append(item["name"])
             item["checksum"] = row["checksum"]
-            kept_checksum.append(item["name"])
-        files.append(item)
+            item.pop("checksum_status", None)
+        return item
+
+    files = [known(item, stored.get((item["name"], item["url"]))) for item in listed]
     for key, row in stored.items():
-        if key not in on_page:
+        if key in of_no_unit:
+            files.append(known({**of_no_unit[key], "role": row["role"]}, row))
+            kept["kept_of_no_unit"].append(row["path"])
+        elif key not in on_page:
             files.append({
                 "name": row["path"], "size_bytes": row["size_bytes"], "url": row["download_url"],
                 "checksum": row["checksum"], "role": row["role"],
+                **({} if row["checksum"] else {"checksum_status": "not_declared"}),
                 **({"sample_id": row["sample_id"]} if row["sample_id"] else {}),
             })
-            kept_rows.append(row["path"])
-    return files, kept_checksum, kept_rows
+            kept["kept_not_on_page"].append(row["path"])
+    return files, kept
 
 
 def _study_row(catalog: Catalog, repository: str, accession: str) -> Any:
