@@ -30,7 +30,7 @@ def _may_hold_chromatography(technology: Any) -> bool:
 
     MetaboLights leaves the field empty for 2,353 of the 3,850 studies it listed on 2026-12-22, and
     2,252 of those have an LC-MS or GC-MS assay by its file name. An empty field says nothing about
-    the study: it is listed, and each of its assays states its own separation when it is inspected.
+    the study: it is listed, and the separation of each assay is inferred when it is inspected.
     """
     return not str(technology or "").strip() or infer_separation(technology) in {"GC-MS", "LC-MS"}
 

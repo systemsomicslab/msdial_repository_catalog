@@ -25,11 +25,18 @@ derived spectral references come from the assay. Study material and sample
 table fields add biological context without changing the assay boundary.
 
 Discovery lists a study when its `technology` names GC-MS or LC-MS, or is empty.
-The field is empty for most studies, so it cannot rule one out; a study that names
-another technology, such as NMR, is not listed. A study with an empty field and no
-GC-MS or LC-MS assay is therefore indexed too. Its units carry the separation their
-assay states (`DI-MS`, or `Unknown` for NMR, CE-MS and imaging), so no LC-MS or GC-MS
-selection returns them, and a later `unindexed` update does not read it again.
+The field is empty for most studies, so it cannot rule one out. A study that names
+another technology, such as NMR, is not listed. Some spellings of GC-MS and LC-MS
+are not recognised yet, for example `GC-Q-MS`, `GCxGC-TOF-MS` and `UFLC-QTOF-MS`, so
+those studies are not listed either.
+
+A study with an empty field and no GC-MS or LC-MS assay is therefore indexed too.
+Once it is stored, a later `unindexed` update does not read it again. The separation
+of a unit is inferred from the assay file name and all the text in its rows. For
+direct infusion it is normally `DI-MS`, and for NMR, CE-MS and imaging `Unknown`, but
+a word in a row can change that: the NMR assay of `MTBLS7370` becomes `LC-MS` because
+a sample is named "LC blank 1". A selection of LC-MS units can therefore return a
+few assays that are not LC-MS.
 
 Live validation: `MTBLS341` produced eight units: two GC-MS assays and six
 LC-MS assays separated by tissue/material and positive/negative polarity.
