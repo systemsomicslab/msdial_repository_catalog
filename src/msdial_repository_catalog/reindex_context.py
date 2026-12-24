@@ -84,11 +84,12 @@ def _reindex_study(catalog: Catalog, repository: str, accession: str, *, write: 
         "SELECT study_id, title, description, public_url FROM study WHERE repository = ? AND accession = ?",
         (repository, accession),
     ).fetchone()
+    payload = _payload(connection, row["study_id"])
+    if not payload:  # A thin snapshot has none. What was read from it stands in the rows and nowhere else.
+        raise ValueError("The catalog holds no source payload of this study; its context rows are left as they are.")
     study = StudyRecord(repository, accession, row["title"], row["description"], row["public_url"])
     source = study.public_url or row["study_id"]
-    species = study_species(_payload(connection, row["study_id"]))
-    counts: Counter[str] = Counter(studies=1)
-    changed = False
+    stored = []
     for (unit_id,) in connection.execute(
         "SELECT unit_id FROM analysis_unit WHERE study_id = ? ORDER BY rowid", (row["study_id"],)
     ).fetchall():
@@ -104,15 +105,19 @@ def _reindex_study(catalog: Catalog, repository: str, accession: str, *, write: 
             "SELECT category, value, normalized_value FROM analysis_unit_context "
             "WHERE unit_id = ? AND category <> 'species' ORDER BY rowid", (unit_id,)
         )]
-        unit = AnalysisUnit(unit_id, "", samples=list(samples.values()))
-        unit.contexts = topics + add_study_species(unit.samples, species, source)
+        unit = AnalysisUnit(unit_id, "", samples=list(samples.values()), contexts=topics)
         study.analysis_units.append(unit)
+        stored.append((unit, samples, old, len(topics)))
+    add_study_species(study, study_species(payload))
 
+    counts: Counter[str] = Counter(studies=1)
+    changed = False
+    for unit, samples, old, topics in stored:
         new = [item for key, sample in samples.items() for item in context_rows(key, "context", sample.contexts, 1.0)]
         old_unit = [tuple(item) for item in connection.execute(
-            "SELECT * FROM analysis_unit_context WHERE unit_id = ? AND category = 'species'", (unit_id,)
+            "SELECT * FROM analysis_unit_context WHERE unit_id = ? AND category = 'species'", (unit.unit_id,)
         )]
-        new_unit = context_rows(unit_id, "unit-context", unit.contexts, 0.6)[len(topics):]
+        new_unit = context_rows(unit.unit_id, "unit-context", unit.contexts, 0.6)[topics:]
         for name, samples_rows, unit_rows in (("before", old, old_unit), ("after", new, new_unit)):
             of_samples = any(item[2] == "species" for item in samples_rows)
             counts[f"sample_rows_{name}"] += len(samples_rows)

@@ -8,6 +8,7 @@ it to the rows it may write, to what a crawl would have written, and to the camp
 from __future__ import annotations
 
 import contextlib
+import gzip
 import io
 import json
 import tempfile
@@ -111,6 +112,20 @@ class ReindexTest(unittest.TestCase):
         counts = self.reindex(apply=True)["repositories"]["metabolomics_workbench"]["counts"]
         self.assertEqual((0, 1), (counts["studies_changed"], counts["units_with_species_before"]))
         self.assertEqual(written, self.tables())
+
+    def test_a_thin_catalog_keeps_what_only_the_source_said(self) -> None:
+        self.reindex(apply=True)
+        packed = self.database.with_name("thin.sqlite.gz")
+        with Catalog(self.database) as catalog:
+            catalog.snapshot(packed, profile="thin")
+        self.database = packed.with_suffix("")
+        self.database.write_bytes(gzip.decompress(packed.read_bytes()))
+        before = self.tables()
+        self.assertIn("Mus musculus", {row[3] for row in before["sample_context"]})
+        for apply in (False, True):
+            result = self.reindex(apply)["repositories"]["metabolomics_workbench"]
+            self.assertEqual((["ST000001"], {}), ([item["accession"] for item in result["failures"]], result["counts"]))
+        self.assertEqual(before, self.tables())
 
     def test_a_campaign_lock_refuses_it_and_stops_it(self) -> None:
         before = self.tables()

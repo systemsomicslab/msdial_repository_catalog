@@ -42,21 +42,25 @@ CONTEXT_VOCABULARY: dict[str, tuple[str, ...]] = {
 
 # WHAT STANDS WHERE AN ORGANISM IS EXPECTED. Repositories ask for the organism of every injection, so a
 # blank, a solvent or a reference compound gets an answer too: 3,341 MetaboLights rows say "blank".
-# CONTROL is a word that says it in any field; "Standard" also names a diet, so REFERENCE is a whole
-# value and is read only in the fields that say what a sample is; NO_ORGANISM adds what is no organism
-# in an organism column, such as a culture medium. The words come from the values stored in 2026-12.
+# CONTROL is a word that says it in any field, but C57BLKS is a mouse and CAL-27 a cell line; "Standard"
+# also names a diet and "Water" a treatment, so REFERENCE is a whole value and is read only in the fields
+# that say what a sample is; NO_ORGANISM adds what is no organism in an organism column, such as a
+# culture medium. The words come from the values stored in 2026-12.
 _CONTROL = re.compile(
-    r"(?<![a-z0-9])(?:blanks?|blk|[bipt]?qcs?|quality controls?|qcpool|pooledqc|pool(?:s|ed)?|solvents?)(?![a-z])"
+    r"(?<![a-z0-9])(?:(?:mtd|media|m)?(?:blanks?|blk)|[biprt]?qcs?|quality controls?|qcpool|poolqc|pooledqc|pool(?:s|ed)?"
+    r"|solvents?|conditioning meoh|no cells?|[iq]stds?|(?:external|chemical) st(?:andar)?ds?|nist(?:plasma)?|srm ?\d+"
+    r"|calibrat(?:or|ion)s?|cal(?: curve| ?1?\d(?!\d))|(?:ch|hh)ear reference|reference (?:materials?|plasma|serum))"
+    r"(?![a-z])"
 )
 _REFERENCE = re.compile(
-    r"(?:[\w%]+ ){0,2}(?:standards?|std)(?: (?:mix(?:ture)?|curve|compounds?|solutions?|samples?|\d+)){0,2}"
-    r"|(?:\w+ ){0,2}reference(?: (?:compounds?|materials?|samples?|standards?|mix(?:ture)?|plasma|serum|p?\d+)){0,3}"
-    r"|(?:.* )?nist(?: .*)?|srm ?\d*|calibra\w+(?: .*)?|alkanes?(?: .*)?|water|buffer|pbs(?: buffer)?|acetonitrile|methanol"
+    r"(?:[\w%]+ ){0,2}\d*(?:standards?|stds?)\d*(?! (?:diet|chow))(?: .*)?|srm|calibrant(?: .*)?|alkanes?(?: .*)?"
+    r"|(?:\w+ ){0,2}reference(?: (?:compounds?|samples?|standards?|mix(?:ture)?|p?\d+)){0,3}"
+    r"|water|buffer|pbs(?: buffer)?|acetonitrile|methanol"
 )
 _NO_ORGANISM = re.compile(
     r"(?:.* )?(?:culture|growth|fresh|spent|unspent|complete|artificial|minimal|blank|cell|sputum|nutrient)"
-    r" (?:medium|media|broth)|medium|media|(?:non sample |injection )?control(?: sample)?|chemicals?|matrix|synthetic"
-    r"|simulated data|(?:.* )?enzyme solution|recombinant protein(?: .*)?"
+    r" (?:medium|media|broth)|medium|media|(?:non sample |injection |negative )?control(?: sample| analyte)?"
+    r"|chemicals?|matrix|synthetic|simulated data|(?:.* )?enzyme solution|recombinant protein(?: .*)?"
 )
 _NOT_STATED = re.compile(
     r"\W*|n ?a|none|null|nan|unknown|unidentified|others?|various|mixed|all|not \w+(?: .*)?|missing(?: .*)?"

@@ -14,7 +14,7 @@ from .models import (
     StudyRecord,
     stable_id,
 )
-from .species import StudySpecies, add_study_species, study_species
+from .species import add_study_species, study_species
 
 
 def project_to_study(project: dict[str, Any], parser_version: str = "legacy-json-v1") -> StudyRecord:
@@ -34,19 +34,19 @@ def project_to_study(project: dict[str, Any], parser_version: str = "legacy-json
         source_updated_at=str(project.get("source_updated_at") or ""),
         parser_version=parser_version,
     )
-    species = study_species(project)
     declared_units = project.get("analysis_units")
     if isinstance(declared_units, list) and declared_units:
         study.analysis_units = [
-            _unit_from_payload(study, item, index, species)
+            _unit_from_payload(study, item, index)
             for index, item in enumerate(declared_units, start=1)
         ]
     else:
-        study.analysis_units = [_legacy_project_unit(study, project, species)]
+        study.analysis_units = [_legacy_project_unit(study, project)]
+    add_study_species(study, study_species(project))
     return study
 
 
-def _legacy_project_unit(study: StudyRecord, project: dict[str, Any], species: StudySpecies) -> AnalysisUnit:
+def _legacy_project_unit(study: StudyRecord, project: dict[str, Any]) -> AnalysisUnit:
     source_id = str(project.get("assay_name") or project.get("analysis_id") or "project")
     payload = {
         "source_subrecord_id": source_id,
@@ -68,12 +68,10 @@ def _legacy_project_unit(study: StudyRecord, project: dict[str, Any], species: S
             "Legacy project metadata represented one accession as one analysis unit; review mixed methods.",
         ],
     }
-    return _unit_from_payload(study, payload, 1, species)
+    return _unit_from_payload(study, payload, 1)
 
 
-def _unit_from_payload(
-    study: StudyRecord, payload: dict[str, Any], index: int, species: StudySpecies
-) -> AnalysisUnit:
+def _unit_from_payload(study: StudyRecord, payload: dict[str, Any], index: int) -> AnalysisUnit:
     source_id = str(payload.get("source_subrecord_id") or payload.get("analysis_id") or f"unit-{index}")
     unit = AnalysisUnit(
         unit_id=stable_id(study.repository, study.accession, source_id, _signature_payload(payload)),
@@ -95,7 +93,6 @@ def _unit_from_payload(
     unit.contexts = extract_study_topics(study_text, study.public_url or study.study_id)
     for sample in unit.samples:
         sample.contexts = extract_contexts(sample, study.public_url or study.study_id)
-    unit.contexts += add_study_species(unit.samples, species, study.public_url or study.study_id)
     unit.files = [_file_from_payload(item) for item in payload.get("files") or []]
     unit.evidence = [_evidence_from_payload(item, study.public_url or study.study_id) for item in payload.get("evidence") or []]
     _enrich_unit_from_consistent_sample_metadata(unit, study.public_url or study.study_id)

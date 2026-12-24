@@ -83,10 +83,28 @@ class StudySpeciesTest(unittest.TestCase):
             [
                 ("a", {"Sample source": "_BLANK_"}), ("b", {"Group": "QC-Pooled"}), ("c", {"Sample source": "Solvent"}),
                 ("d", {"Sample Type": "NIST"}), ("Total_Pool_03", {}), ("Std_5", {}), ("e", {"Tissue": "Standard Curve"}),
+                ("MtdBlank001_liver001.d", {}), ("190730_K1-MBlk_0", {}), ("171009_MediaBlk_002_1", {}), ("PoolQC001_x", {}),
+                ("nist2_1", {}), ("NIST1958-10_dSPE_1", {}), ("20210223_003_SRM1950-pos", {}), ("f", {"Phenotype": "NIST"}),
+                ("p180 Cal1", {}), ("cal 7_3_neg", {}), ("Cal_Curve_L1_rA", {}), ("g", {"Factor": "Calibration Level-3"}),
+                ("STD002 (0.5 uM)", {}), ("Batch1_std10", {}), ("Standard_12C_DnCl_1", {}), ("ISTD-D-01", {}), ("Qstd_1_SZ_09", {}),
+                ("h", {"Study type": "HHEAR reference material"}), ("i", {"Sample source": "No cells media_Glucose"}),
+                ("j", {"Factor": "conditioning.meoh"}),
             ],
             summary=[{"species": "Homo sapiens"}],
         )
-        self.assertEqual([[]] * 7, [values(sample, "species") for sample in unit.samples])
+        self.assertEqual([], [sample.sample_id for sample in unit.samples if values(sample, "species")])
+
+    def test_a_cell_line_strain_diet_or_place_is_no_reference(self) -> None:
+        unit = read(
+            [
+                ("CAL120_BREAST", {}), ("CAL12T_LUNG", {}), ("a", {"Sample source": "CAL-27 cells"}), ("78_Nistri (India)", {}),
+                ("b", {"Genotype": "C57BLKS/J"}), ("c", {"Tissue": "liver", "Diet": "Standard"}), ("Std_diet_4", {}),
+                ("d", {"Treatment": "untreated + std. diet"}), ("e", {"Group": "normal weight reference group"}),
+                ("f", {"Treatment": "oral administration"}), ("g", {"Treatment": "Without bacteria"}),
+            ],
+            summary=[{"species": "Homo sapiens"}],
+        )
+        self.assertEqual([], [sample.sample_id for sample in unit.samples if not values(sample, "species")])
 
     def test_several_species_are_kept_on_the_unit_and_not_divided(self) -> None:
         unit = read(
@@ -97,9 +115,21 @@ class StudySpeciesTest(unittest.TestCase):
         self.assertEqual("Host", unit.samples[2].contexts[0].evidence.source_field)
         self.assertEqual(["Homo sapiens", "Mus musculus"], values(unit, "species"))
 
-    def test_a_samples_own_species_is_not_overwritten(self) -> None:
-        unit = read([("a", {"Species": "Rat"}), ("b", {"Species": "blank"})], summary=[{"species": "Mus musculus"}])
-        self.assertEqual([["Rat"], []], [values(sample, "species") for sample in unit.samples])
+    def test_a_samples_own_word_on_its_species_is_not_overwritten(self) -> None:
+        for own in ("blank", "Media", "medium", "None", "-", "NA"):
+            unit = read(
+                [("a", {"Species": "Mus musculus"}), ("b", {"Species": own}), ("c", {"Species": ""}), ("d", {})],
+                summary=[{"species": "Mus musculus"}],
+            )
+            mouse = ["Mus musculus"]
+            self.assertEqual([mouse, [], mouse, mouse], [values(sample, "species") for sample in unit.samples], own)
+
+    def test_a_study_whose_samples_name_another_species_has_several(self) -> None:
+        unit = read(
+            [("a", {"Species": "Rat"}), ("b", {}), ("c", {"Host": "Mus musculus"})], summary=[{"species": "Mus musculus"}]
+        )
+        self.assertEqual([["Rat"], [], ["Mus musculus"]], [values(sample, "species") for sample in unit.samples])
+        self.assertEqual(["Mus musculus"], values(unit, "species"))
 
     def test_how_a_list_is_read(self) -> None:
         for text, names, given in (
@@ -131,6 +161,20 @@ class TaxonomyIdTest(unittest.TestCase):
         self.assertEqual(["NCBITaxon:9606", "", ""], self.ids(
             "metabolights", "Characteristics[Organism]", ["Homo sapiens", "Mus musculus", "sea water"], study_table=table
         ))
+
+    def test_an_id_is_one_id_for_one_name_and_not_another_species(self) -> None:
+        obo, bioportal = "http://purl.obolibrary.org/obo/NCBITaxon_", "http://purl.bioontology.org/ontology/NCBITAXON/"
+        for name, accession, expected in (
+            ("Pseudomonas aeruginosa;Staphylococcus aureus", f"{bioportal}287;{bioportal}1280", ""),  # MTBLS2105
+            ("Lactococcus lactisAcetobacter fabarum", f"{bioportal}1358{obo}483199", ""),  # MTBLS1823
+            ("Pseudomonas syringae; Dioszegia hungarica", obo + "317", ""),  # MTBLS12281
+            ("Homo sapiens", obo + "10090", ""), ("Homo sapiens", obo + "9615", ""),  # MTBLS1259, MTBLS1755
+            ("Staphylococcus aureus", bioportal + "1280", "NCBITaxon:1280"), ("Solanum lycopersicum", "4081", "NCBITaxon:4081"),
+        ):
+            table = f"Characteristics[Organism]\tTerm Source REF\tTerm Accession Number\n{name}\tNCBITAXON\t{accession}\n"
+            self.assertEqual(
+                [expected], self.ids("metabolights", "Characteristics[Organism]", [name], study_table=table), accession
+            )
 
     def test_metabobank(self) -> None:
         row = {"Characteristics[organism]": "Oryza sativa", "Characteristics[taxonomy_id]": "4530"}

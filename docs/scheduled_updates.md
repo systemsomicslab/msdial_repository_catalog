@@ -77,7 +77,8 @@ msdial-repository-catalog --database D:\MSDIAL_Catalog\catalog.sqlite reindex-co
 The first call only counts. The second writes `sample_context`, the species rows
 of `analysis_unit_context`, and the text index. Units, samples, attributes, files,
 Class proposals, and run records are not written, which neither `reparse` nor a
-crawl can promise. It can be stopped and started again.
+crawl can promise. It can be stopped and started again. A study without a stored
+source payload, as in a `thin` snapshot, is left as it is and listed under `failures`.
 
 ## Campaign lock
 
