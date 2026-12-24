@@ -24,6 +24,28 @@ Each ISA assay file is one analysis unit. Technical fields, samples, and raw or
 derived spectral references come from the assay. Study material and sample
 table fields add biological context without changing the assay boundary.
 
+Discovery lists every public study, whatever its `technology` field says. That
+field is empty for most studies, and a study the Catalog does not know cannot be
+told from one it left out. What a study holds is read from its assays, and an
+assay without LC-MS or GC-MS is labelled so and enters no LC-MS or GC-MS
+selection.
+
+`separation` is the one technique the assay declares, in its file name
+(`a_MTBLS1_LC-MS_positive_...`) or in the study page's technology platform:
+`LC-MS`, `GC-MS` (GCxGC included), `CE-MS`, `DI-MS` (direct infusion and flow
+injection), `MALDI/imaging`, `NMR`, `LC-DAD` or `GC-FID`. Only an assay that
+declares none, or several at once, is inferred from the joined text of its rows,
+as before. The columns `Scan polarity` and `Column type` decide polarity and
+chromatography in the same way: the joined text fills only what they leave open.
+A label of an indexed unit is part of its `unit_id`, so a crawl of a study
+indexed under an older label gives that unit a new id (see the upsert cascade in
+`storage.py`).
+
+The study page names the assays. The service's assay listing is asked for only
+when it names none, because the listing fails for some studies with HTTP 500. An
+assay table the service answers with an error is read from the public ISA-Tab file
+of the same name. The service comes first because it can be the newer of the two.
+
 Live validation: `MTBLS341` produced eight units: two GC-MS assays and six
 LC-MS assays separated by tissue/material and positive/negative polarity.
 

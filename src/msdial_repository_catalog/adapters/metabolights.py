@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import re
+import urllib.error
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -20,9 +21,42 @@ from .common import (
     infer_separation,
     infer_untargeted,
     metadata_scalar,
+    normalized_text,
     parse_apache_index,
     source_evidence,
 )
+
+
+# WHAT AN ASSAY SAYS IT IS. MetaboLights names an assay file after its technique (a_MTBLS1_LC-MS_positive_...),
+# and the technology platform of the study page begins with the same technique in words. Of the 7,812 assays
+# listed in December 2026 all but 70 name exactly one technique in one of the two. The joined text of the rows,
+# read before, holds none of it for an NMR assay with a sample called "LC blank".
+_TECHNIQUES: tuple[tuple[str, re.Pattern[str]], ...] = tuple((name, re.compile(pattern)) for name, pattern in (
+    ("NMR", r"\bnmr\b|nuclear magnetic|magnetic resonance|\bmr ?imaging\b"),
+    ("MALDI/imaging", r"\bms ?imaging\b|\bimaging ms\b|mass spectrometry imaging|\bmaldi\b|\bdesi\b|laser desorption"),
+    ("CE-MS", r"\bce-?ms\b|capillary electrophoresis"),
+    ("DI-MS", r"\b(?:di|fia)-?ms\b|\bspe-ims-ms\b|direct infusion|flow injection"),
+    ("LC-DAD", r"\blc-dad\b|diode array"),
+    ("GC-FID", r"\bgc-fid\b|flame ioni[sz]ation"),
+    ("GC-MS", r"\bgc(?:xgc)?-?ms\b|gas chromatography ms"),
+    ("LC-MS", r"\blc-?ms\b|liquid chromatography"),
+))
+
+
+def declared_technique(assay_name: str, technology_type: Any, platform: Any) -> str:
+    """The one technique the assay declares, or "" when it declares none or several."""
+    if "NMR" in _techniques(technology_type):
+        return "NMR"
+    name, stated = _techniques(assay_name), _techniques(platform)
+    for found in (name, stated, name & stated):
+        if len(found) == 1:
+            return next(iter(found))
+    return ""
+
+
+def _techniques(value: Any) -> set[str]:
+    text = normalized_text(value)
+    return {name for name, pattern in _TECHNIQUES if pattern.search(text)}
 
 
 class MetaboLightsAdapter:
@@ -34,14 +68,21 @@ class MetaboLightsAdapter:
         self.client = client or RepositoryHttpClient()
 
     def list_accessions(self) -> list[str]:
+        """Every public study. The list's technology field is empty for most of them, so it selects nothing:
+        what a study holds is read from its assays, and an assay without mass spectrometry is labelled so."""
         payload = self.client.get_json(f"{self.api}/studies/technology")
-        return sorted(
-            {
-                str(item["accession"])
-                for item in payload
-                if infer_separation(item.get("technology")) in {"GC-MS", "LC-MS"}
-            }
-        )
+        return sorted({str(item["accession"]) for item in payload})
+
+    def _assay_table(self, accession: str, assay_name: str) -> tuple[Any, str]:
+        """(the assay table, the URL it came from). The service answers some tables with an error although
+        the same file is public, so the file is the second way."""
+        quoted = urllib.parse.quote(assay_name)
+        url = f"{self.api}/studies/{accession}/{quoted}"
+        try:
+            return self.client.get_json(url), url
+        except (urllib.error.HTTPError, ValueError):
+            url = f"{self.public}/{accession}/{quoted}"
+            return {"data": {"rows": _isa_rows(self.client.get_text(url))}}, url
 
     def reparse_units(self, payload: dict[str, Any]) -> list[dict[str, Any]] | None:
         from ..offline_reparse import reparse_stored
@@ -56,8 +97,18 @@ class MetaboLightsAdapter:
         mtbls = study_payload.get("mtblsStudy", {})
         studies = investigation.get("studies") or []
         study = studies[0] if studies else {}
+        # The study page names the assays itself. The assay listing says the same (875 of 875 stored studies) and
+        # fails for some studies with a server error, so it is asked for only when the study page names none.
+        declared = {
+            str(item["filename"]): item
+            for item in study.get("assays") or []
+            if isinstance(item, dict) and item.get("filename")
+        }
         listing_url = f"{self.api}/studies/{accession}/assays"
-        listing = self.client.get_json(listing_url)
+        listing = (
+            {"data": {"assays": [{"filename": name} for name in declared]}}
+            if declared else self.client.get_json(listing_url)
+        )
         assay_names = [
             str(item.get("filename") or "")
             for item in listing.get("data", {}).get("assays", [])
@@ -79,18 +130,32 @@ class MetaboLightsAdapter:
         units = []
         assay_payloads: dict[str, Any] = {}
         for index, assay_name in enumerate(assay_names, start=1):
-            assay_url = f"{self.api}/studies/{accession}/{urllib.parse.quote(assay_name)}"
-            payload = self.client.get_json(assay_url)
+            payload, assay_url = self._assay_table(accession, assay_name)
             assay_payloads[assay_name] = payload
             rows = assay_rows(payload)
             samples = _samples(rows, material_values)
             files = _files(accession, rows, file_index, self.public)
             text_values = [assay_name, *[metadata_scalar(value) for row in rows for value in row.values()]]
             combined = " ".join(text_values)
-            separation = infer_separation(assay_name, combined)
-            ion_mode = infer_ion_mode(assay_name, combined)
+            assay = declared.get(assay_name, {})
+            technique = declared_technique(
+                assay_name, assay.get("technologyType"), assay.get("technologyPlatform")
+            )
+            separation = technique or infer_separation(assay_name, combined)
+            # A column that states the value decides; the joined text of the rows only fills what no column says.
+            ion_mode = _stated(infer_ion_mode, rows, "Parameter Value[Scan polarity]") or infer_ion_mode(
+                assay_name, combined
+            )
+            chromatography = _stated(infer_chromatography, rows, "Parameter Value[Column type]") or infer_chromatography(
+                combined
+            )
             acquisition = infer_acquisition(combined)
             warnings = []
+            if assay_url.startswith(self.public):
+                warnings.append(
+                    "The assay table was read from the public ISA-Tab file, because the service gave an error. "
+                    "It can name a raw file without the .zip that the public folder adds."
+                )
             if not files:
                 warnings.append("This assay did not expose raw or derived spectral data references.")
             if files and any(int(item.get("size_bytes") or 0) <= 0 for item in files):
@@ -102,7 +167,7 @@ class MetaboLightsAdapter:
                     "source_subrecord_id": assay_name,
                     "label": assay_name,
                     "separation": separation,
-                    "chromatography": infer_chromatography(combined),
+                    "chromatography": chromatography,
                     "ion_mode": ion_mode,
                     "acquisition_mode": acquisition,
                     "ion_mobility": infer_ion_mobility(combined),
@@ -114,6 +179,8 @@ class MetaboLightsAdapter:
                     "files": files,
                     "evidence": [
                         source_evidence(assay_url, "assay filename", assay_name),
+                        *([source_evidence(study_url, "technologyPlatform", assay.get("technologyPlatform"))]
+                          if assay.get("technologyPlatform") else []),
                         source_evidence(assay_url, "Scan polarity", ion_mode),
                         source_evidence(assay_url, "Instrument", _consistent_row_value(rows, ("Parameter Value[Instrument]", "Instrument"))),
                     ],
@@ -128,8 +195,12 @@ class MetaboLightsAdapter:
             "public_url": f"https://www.ebi.ac.uk/metabolights/{accession}",
             "license": str(mtbls.get("datasetLicense") or _comment_value(study, "License")),
             "publications": extract_publications(study.get("publications", [])),
-            "metadata_sources": [study_url, listing_url, study_table_url, files_root],
-            "source_updated_at": str(mtbls.get("updatedDate") or mtbls.get("releaseDate") or ""),
+            "metadata_sources": [study_url, *([] if declared else [listing_url]), study_table_url, files_root],
+            # The day the public revision was made. updatedDate and releaseDate are no longer served.
+            "source_updated_at": str(
+                mtbls.get("updatedDate") or mtbls.get("releaseDate") or mtbls.get("revisionDatetime")
+                or mtbls.get("firstPublicDate") or ""
+            ),
             "analysis_units": units,
             "repository_metadata": {
                 "study_api": study_payload,
@@ -251,6 +322,23 @@ def _study_table_values(text: str) -> dict[str, dict[str, str]]:
             if text_value and ("characteristics[" in key.casefold() or "factor value[" in key.casefold()):
                 values[display_field_name(key)] = text_value
     return result
+
+
+def _isa_rows(text: str) -> list[dict[str, str]]:
+    """The rows of an ISA-Tab table as the service gives them: a repeated header becomes "Unit.1", "Unit.2"."""
+    table = [line for line in csv.reader(text.splitlines(), delimiter="\t") if any(cell.strip() for cell in line)]
+    seen: dict[str, int] = {}
+    headers = []
+    for header in table[0] if table else []:
+        headers.append(f"{header}.{seen[header]}" if header in seen else header)
+        seen[header] = seen.get(header, 0) + 1
+    return [dict(zip(headers, [*line, *[""] * (len(headers) - len(line))])) for line in table[1:]]
+
+
+def _stated(infer: Any, rows: list[dict[str, Any]], column: str) -> str:
+    """What the values of one column say, read with `infer`; "" when the column is empty or says nothing known."""
+    value = infer(" ".join(sorted({first_matching_value(row, (column,)) for row in rows})))
+    return "" if value == "Unknown" else value
 
 
 def _consistent_row_value(rows: list[dict[str, Any]], names: tuple[str, ...]) -> str:
