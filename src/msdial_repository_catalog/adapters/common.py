@@ -36,6 +36,12 @@ class RepositoryHttpClient:
 
 
 def parse_tab_blocks(text: str) -> list[dict[str, str]]:
+    """The records of a Metabolomics Workbench answer: one "key<TAB>value" line per field.
+
+    The service used to put a blank line between two records. In December 2026 it no longer did, and a
+    parser that waits for one reads a study's analyses and samples as a single record, the last value of
+    each field. So a record also ends where its first key comes again.
+    """
     blocks: list[dict[str, str]] = []
     current: dict[str, str] = {}
     for line in text.splitlines():
@@ -46,7 +52,11 @@ def parse_tab_blocks(text: str) -> list[dict[str, str]]:
             continue
         key, separator, value = line.partition("\t")
         if separator:
-            current[key.strip().lower()] = value.strip()
+            name = key.strip().lower()
+            if current and name == next(iter(current)):
+                blocks.append(current)
+                current = {}
+            current[name] = value.strip()
     if current:
         blocks.append(current)
     return blocks
