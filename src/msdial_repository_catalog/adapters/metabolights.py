@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import csv
 import re
-import urllib.error
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -73,17 +72,6 @@ class MetaboLightsAdapter:
         payload = self.client.get_json(f"{self.api}/studies/technology")
         return sorted({str(item["accession"]) for item in payload})
 
-    def _assay_table(self, accession: str, assay_name: str) -> tuple[Any, str]:
-        """(the assay table, the URL it came from). The service answers some tables with an error although
-        the same file is public, so the file is the second way."""
-        quoted = urllib.parse.quote(assay_name)
-        url = f"{self.api}/studies/{accession}/{quoted}"
-        try:
-            return self.client.get_json(url), url
-        except (urllib.error.HTTPError, ValueError):
-            url = f"{self.public}/{accession}/{quoted}"
-            return {"data": {"rows": _isa_rows(self.client.get_text(url))}}, url
-
     def reparse_units(self, payload: dict[str, Any]) -> list[dict[str, Any]] | None:
         from ..offline_reparse import reparse_stored
 
@@ -130,7 +118,8 @@ class MetaboLightsAdapter:
         units = []
         assay_payloads: dict[str, Any] = {}
         for index, assay_name in enumerate(assay_names, start=1):
-            payload, assay_url = self._assay_table(accession, assay_name)
+            assay_url = f"{self.api}/studies/{accession}/{urllib.parse.quote(assay_name)}"
+            payload = self.client.get_json(assay_url)
             assay_payloads[assay_name] = payload
             rows = assay_rows(payload)
             samples = _samples(rows, material_values)
@@ -151,11 +140,6 @@ class MetaboLightsAdapter:
             )
             acquisition = infer_acquisition(combined)
             warnings = []
-            if assay_url.startswith(self.public):
-                warnings.append(
-                    "The assay table was read from the public ISA-Tab file, because the service gave an error. "
-                    "It can name a raw file without the .zip that the public folder adds."
-                )
             if not files:
                 warnings.append("This assay did not expose raw or derived spectral data references.")
             if files and any(int(item.get("size_bytes") or 0) <= 0 for item in files):
@@ -322,17 +306,6 @@ def _study_table_values(text: str) -> dict[str, dict[str, str]]:
             if text_value and ("characteristics[" in key.casefold() or "factor value[" in key.casefold()):
                 values[display_field_name(key)] = text_value
     return result
-
-
-def _isa_rows(text: str) -> list[dict[str, str]]:
-    """The rows of an ISA-Tab table as the service gives them: a repeated header becomes "Unit.1", "Unit.2"."""
-    table = [line for line in csv.reader(text.splitlines(), delimiter="\t") if any(cell.strip() for cell in line)]
-    seen: dict[str, int] = {}
-    headers = []
-    for header in table[0] if table else []:
-        headers.append(f"{header}.{seen[header]}" if header in seen else header)
-        seen[header] = seen.get(header, 0) + 1
-    return [dict(zip(headers, [*line, *[""] * (len(headers) - len(line))])) for line in table[1:]]
 
 
 def _stated(infer: Any, rows: list[dict[str, Any]], column: str) -> str:

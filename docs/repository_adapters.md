@@ -43,8 +43,9 @@ indexed under an older label gives that unit a new id (see the upsert cascade in
 
 The study page names the assays. The service's assay listing is asked for only
 when it names none, because the listing fails for some studies with HTTP 500. An
-assay table the service answers with an error is read from the public ISA-Tab file
-of the same name. The service comes first because it can be the newer of the two.
+assay table that the service answers with an error fails the study, and an indexed
+record stays as it is. The public ISA-Tab file of the same name is no substitute:
+it can name `Blank1.d` where the service and the public folder have `Blank1.d.zip`.
 
 Live validation: `MTBLS341` produced eight units: two GC-MS assays and six
 LC-MS assays separated by tissue/material and positive/negative polarity.
