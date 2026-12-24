@@ -12,7 +12,8 @@ is preserved in `source_snapshot` through the study source payload.
 chromatography, and instrument fields take precedence over study prose. The
 factors endpoint is frequently study-level and does not always identify which
 analysis owns a sample. For mixed studies, factors and shared archives are
-retained with a review warning.
+retained with a review warning. The species comes from the study summary; the
+taxonomy id is only on the study's detail page, which is not stored.
 
 Live validation: `ST000941` produced `AN001543` (normal-phase positive LC-MS)
 and `AN001544` (normal-phase negative LC-MS). That record exposes processed
