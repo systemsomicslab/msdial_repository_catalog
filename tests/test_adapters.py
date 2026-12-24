@@ -38,6 +38,8 @@ class NativeAdapterTests(unittest.TestCase):
         lines = ["".join(f"{key}\t{value}\n" for key, value in record.items()) for record in records]
         self.assertEqual(records, parse_tab_blocks("\n".join(lines)))
         self.assertEqual(records, parse_tab_blocks("".join(lines)))
+        # ST001491: a value that ends in a line break leaves a blank line inside its record.
+        self.assertEqual(records, parse_tab_blocks("".join(line.replace("factors", "\nfactors") for line in lines)))
 
     def test_workbench_splits_analysis_ids_and_prefers_declared_polarity(self) -> None:
         client = FakeClient(

@@ -38,27 +38,20 @@ class RepositoryHttpClient:
 def parse_tab_blocks(text: str) -> list[dict[str, str]]:
     """The records of a Metabolomics Workbench answer: one "key<TAB>value" line per field.
 
-    The service used to put a blank line between two records. In December 2026 it no longer did, and a
-    parser that waits for one reads a study's analyses and samples as a single record, the last value of
-    each field. So a record also ends where its first key comes again.
+    A record begins where the first key of the answer comes again. Blank lines say nothing: the service used
+    to put one between two records and in December 2026 no longer did, and one inside a value (ST001491) cuts
+    a record in two.
     """
     blocks: list[dict[str, str]] = []
-    current: dict[str, str] = {}
+    first = ""
     for line in text.splitlines():
-        if not line.strip():
-            if current:
-                blocks.append(current)
-                current = {}
-            continue
         key, separator, value = line.partition("\t")
         if separator:
             name = key.strip().lower()
-            if current and name == next(iter(current)):
-                blocks.append(current)
-                current = {}
-            current[name] = value.strip()
-    if current:
-        blocks.append(current)
+            first = first or name
+            if name == first:
+                blocks.append({})
+            blocks[-1][name] = value.strip()
     return blocks
 
 
