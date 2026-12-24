@@ -15,7 +15,7 @@ from typing import Any
 
 from .campaign_lock import refuse_while_campaign_locked
 from .context import context_values, normalize_field_name, normalize_value
-from .models import ClassProposal, StudyRecord, stable_id
+from .models import ClassProposal, Evidence, StudyRecord, stable_id
 from .ratification import ACCEPTED_STATUS, ratification_record
 from .schema import BASE_SCHEMA, FTS_SCHEMA, SCHEMA_VERSION
 
@@ -527,19 +527,9 @@ class Catalog:
                     evidence.source_value, evidence.method, evidence.confidence, evidence.note,
                 ),
             )
-        for index, assertion in enumerate(unit.contexts):
-            evidence = assertion.evidence
-            context_id = stable_id(unit.unit_id, "unit-context", index, assertion.category, assertion.value)
-            self.connection.execute(
-                "INSERT INTO analysis_unit_context VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    context_id, unit.unit_id, assertion.category, assertion.value,
-                    assertion.normalized_value, assertion.ontology_id,
-                    evidence.source if evidence else "", evidence.source_field if evidence else "",
-                    evidence.source_value if evidence else "", evidence.method if evidence else "",
-                    evidence.confidence if evidence else 0.6, evidence.note if evidence else "",
-                ),
-            )
+        self.insert_context_rows(
+            "analysis_unit_context", context_rows(unit.unit_id, "unit-context", unit.contexts, 0.6)
+        )
         for position, sample in enumerate(_deduplicate_samples(unit.samples)):
             sample_pk = stable_id(unit.unit_id, sample.sample_id, sample.raw_file, position)
             self.connection.execute(
@@ -559,19 +549,7 @@ class Catalog:
                         value, value, "repository", "repository", 1.0,
                     ),
                 )
-            for index, assertion in enumerate(sample.contexts):
-                evidence = assertion.evidence
-                context_id = stable_id(sample_pk, "context", index, assertion.category, assertion.value)
-                self.connection.execute(
-                    "INSERT INTO sample_context VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        context_id, sample_pk, assertion.category, assertion.value,
-                        assertion.normalized_value, assertion.ontology_id,
-                        evidence.source if evidence else "", evidence.source_field if evidence else "",
-                        evidence.source_value if evidence else "", evidence.method if evidence else "",
-                        evidence.confidence if evidence else 1.0, evidence.note if evidence else "",
-                    ),
-                )
+            self.insert_context_rows("sample_context", context_rows(sample_pk, "context", sample.contexts, 1.0))
         for position, item in enumerate(unit.files):
             file_id = stable_id(unit.unit_id, item.path, item.role, position)
             self.connection.execute(
@@ -581,6 +559,9 @@ class Catalog:
                     item.checksum, item.download_url, item.sample_id,
                 ),
             )
+
+    def insert_context_rows(self, table: str, rows: list[tuple[Any, ...]]) -> None:
+        self.connection.executemany(f"INSERT INTO {table} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
 
     def _index_study(self, study: StudyRecord) -> None:
         if not self.fts_enabled:
@@ -1514,6 +1495,19 @@ def _run_token(value: Any, field: str) -> str:
     if text and not _RUN_TOKEN.fullmatch(text):
         raise ValueError(f"{field} is one lowercase token such as 'completed' or 'failed', not {text!r}.")
     return text
+
+
+def context_rows(owner: str, kind: str, contexts: list[Any], confidence: float) -> list[tuple[Any, ...]]:
+    """The rows of one sample or unit in its context table; `confidence` is for a context without evidence."""
+    rows = []
+    for index, item in enumerate(contexts):
+        evidence = item.evidence or Evidence("", method="", confidence=confidence)
+        rows.append((
+            stable_id(owner, kind, index, item.category, item.value), owner, item.category, item.value,
+            item.normalized_value, item.ontology_id, evidence.source, evidence.source_field,
+            evidence.source_value, evidence.method, evidence.confidence, evidence.note,
+        ))
+    return rows
 
 
 def _strings(value: Any) -> list[str]:

@@ -3,14 +3,20 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable
+from functools import lru_cache
 from typing import Any
 
 from .models import ContextAssertion, Evidence, SampleRecord
 
 
 FIELD_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    # The first rule that matches wins. The organ names come before "organism", because ISA calls the
+    # tissue of a sample "Organism part".
+    ("organ", (
+        "organ", "organs", "organism part", "body part", "body site", "plant part", "brain region",
+        "tissue", "anatomical", "sample source", "biosource",
+    )),
     ("species", ("species", "organism", "taxon")),
-    ("organ", ("organ", "tissue", "anatomical", "sample source", "biosource")),
     ("cell_type", ("cell type", "cell line", "cell subtype", "cell_type")),
     ("disease", ("disease", "diagnosis", "pathology", "health status", "phenotype")),
     ("inflammation", ("inflammation", "inflammatory", "cytokine", "immune activation")),
@@ -34,6 +40,51 @@ CONTEXT_VOCABULARY: dict[str, tuple[str, ...]] = {
 }
 
 
+# WHAT STANDS WHERE AN ORGANISM IS EXPECTED. Repositories ask for the organism of every injection, so a
+# blank, a solvent or a reference compound gets an answer too: 3,341 MetaboLights rows say "blank".
+# CONTROL is a word that says it in any field; "Standard" also names a diet, so REFERENCE is a whole
+# value and is read only in the fields that say what a sample is; NO_ORGANISM adds what is no organism
+# in an organism column, such as a culture medium. The words come from the values stored in 2026-12.
+_CONTROL = re.compile(
+    r"(?<![a-z0-9])(?:blanks?|blk|[bipt]?qcs?|quality controls?|qcpool|pooledqc|pool(?:s|ed)?|solvents?)(?![a-z])"
+)
+_REFERENCE = re.compile(
+    r"(?:[\w%]+ ){0,2}(?:standards?|std)(?: (?:mix(?:ture)?|curve|compounds?|solutions?|samples?|\d+)){0,2}"
+    r"|(?:\w+ ){0,2}reference(?: (?:compounds?|materials?|samples?|standards?|mix(?:ture)?|plasma|serum|p?\d+)){0,3}"
+    r"|(?:.* )?nist(?: .*)?|srm ?\d*|calibra\w+(?: .*)?|alkanes?(?: .*)?|water|buffer|pbs(?: buffer)?|acetonitrile|methanol"
+)
+_NO_ORGANISM = re.compile(
+    r"(?:.* )?(?:culture|growth|fresh|spent|unspent|complete|artificial|minimal|blank|cell|sputum|nutrient)"
+    r" (?:medium|media|broth)|medium|media|(?:non sample |injection )?control(?: sample)?|chemicals?|matrix|synthetic"
+    r"|simulated data|(?:.* )?enzyme solution|recombinant protein(?: .*)?"
+)
+_NOT_STATED = re.compile(
+    r"\W*|n ?a|none|null|nan|unknown|unidentified|others?|various|mixed|all|not \w+(?: .*)?|missing(?: .*)?"
+    r"|species specified in .*"
+)
+
+
+def _words(value: str) -> str:
+    return re.sub(r"[\s_./:-]+", " ", value.casefold()).strip()
+
+
+@lru_cache(maxsize=65536)
+def names_control(value: str, *, describes_sample: bool = False) -> bool:
+    """Whether a value says that the sample is a blank, solvent, pool, quality control or reference."""
+    text = _words(value)
+    return bool(_CONTROL.search(text) or (describes_sample and _REFERENCE.fullmatch(text)))
+
+
+def organism_state(value: str) -> str:
+    """What an organism column says: "organism", "control" for no organism, "" when it says nothing."""
+    text = _words(value)
+    if _NOT_STATED.fullmatch(text):
+        return ""
+    if names_control(value, describes_sample=True) or _NO_ORGANISM.fullmatch(text):
+        return "control"
+    return "organism"
+
+
 def normalize_field_name(value: str) -> str:
     text = unicodedata.normalize("NFKC", str(value)).casefold()
     return re.sub(r"[^a-z0-9]+", " ", text).strip()
@@ -49,6 +100,7 @@ def normalize_value(value: Any) -> str:
     return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", str(value))).strip()
 
 
+@lru_cache(maxsize=16384)
 def context_category(field_name: str) -> str:
     normalized = normalize_field_name(field_name)
     if any(
@@ -77,15 +129,20 @@ def extract_contexts(
         if not value:
             continue
         category = context_category(field_name)
+        note = ""
+        if category == "species" and (state := organism_state(value)) != "organism":
+            category = "sample_role" if state else ""
+            note = "The organism field names no organism."
         if category:
-            _append_context(contexts, seen, category, value, source, field_name, value, "field-map", 0.95)
+            _append_context(
+                contexts, seen, category, value, source, field_name, value, "field-map", 0.95, note
+            )
         lowered = value.casefold()
-        for vocabulary, tokens in CONTEXT_VOCABULARY.items():
-            if any(_contains_token(lowered, token) for token in tokens):
-                _append_context(
-                    contexts, seen, "biological_process", vocabulary, source,
-                    field_name, value, "controlled-vocabulary", 0.8,
-                )
+        for vocabulary in _vocabulary(lowered):
+            _append_context(
+                contexts, seen, "biological_process", vocabulary, source,
+                field_name, value, "controlled-vocabulary", 0.8,
+            )
     return contexts
 
 
@@ -93,13 +150,12 @@ def extract_study_topics(study_text: str, source: str) -> list[ContextAssertion]
     contexts: list[ContextAssertion] = []
     seen: set[tuple[str, str, str]] = set()
     lowered = normalize_value(study_text).casefold()
-    for vocabulary, tokens in CONTEXT_VOCABULARY.items():
-        if any(_contains_token(lowered, token) for token in tokens):
-            _append_context(
-                contexts, seen, "study_topic", vocabulary, source,
-                "title/description", study_text, "study-text", 0.6,
-                "Study-level topic; do not treat as a sample assignment without review.",
-            )
+    for vocabulary in _vocabulary(lowered):
+        _append_context(
+            contexts, seen, "study_topic", vocabulary, source,
+            "title/description", study_text, "study-text", 0.6,
+            "Study-level topic; do not treat as a sample assignment without review.",
+        )
     return contexts
 
 
@@ -142,6 +198,13 @@ def _append_context(
                 note=note,
             ),
         )
+    )
+
+
+@lru_cache(maxsize=65536)
+def _vocabulary(text: str) -> tuple[str, ...]:
+    return tuple(
+        name for name, tokens in CONTEXT_VOCABULARY.items() if any(_contains_token(text, token) for token in tokens)
     )
 
 

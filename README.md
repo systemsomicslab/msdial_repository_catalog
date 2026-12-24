@@ -34,6 +34,11 @@ aging, sex, genotype, intervention, time, condition, and sample role.
 Study-level topics such as "aging" in a title are not silently copied to every
 sample. They remain lower-confidence study-topic evidence until reviewed.
 
+The species is the one study-level fact that reaches the samples, and only when
+the study names a single species. Its evidence method is then `study-species`.
+Blanks, solvents, pools, quality controls, and references have no species. Several
+species of one study are kept on the unit and not divided over its samples.
+
 ## MS-DIAL Class proposals
 
 MS-DIAL supports one `Class` value, while repository metadata may contain age,
