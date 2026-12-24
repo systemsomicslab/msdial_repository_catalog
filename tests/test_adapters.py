@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 from typing import Any
 
+from msdial_repository_catalog.adapters.common import parse_tab_blocks
 from msdial_repository_catalog.adapters.mbpost import MbPostAdapter
 from msdial_repository_catalog.adapters.metabobank import MetaboBankAdapter
 from msdial_repository_catalog.adapters.metabolights import MetaboLightsAdapter
@@ -29,6 +30,17 @@ class FakeClient:
 
 
 class NativeAdapterTests(unittest.TestCase):
+    def test_workbench_records_need_no_blank_line_between_them(self) -> None:
+        """The service stopped sending it. Read as before, two analyses become one unit and the samples one sample."""
+        records = [
+            {"study_id": "ST1", "local_sample_id": f"S{n}", "factors": "Group:A", "raw_data": ""} for n in range(3)
+        ]
+        lines = ["".join(f"{key}\t{value}\n" for key, value in record.items()) for record in records]
+        self.assertEqual(records, parse_tab_blocks("\n".join(lines)))
+        self.assertEqual(records, parse_tab_blocks("".join(lines)))
+        # ST001491: a value that ends in a line break leaves a blank line inside its record.
+        self.assertEqual(records, parse_tab_blocks("".join(line.replace("factors", "\nfactors") for line in lines)))
+
     def test_workbench_splits_analysis_ids_and_prefers_declared_polarity(self) -> None:
         client = FakeClient(
             {
