@@ -90,10 +90,11 @@ class StudySpeciesTest(unittest.TestCase):
 
     def test_several_species_are_kept_on_the_unit_and_not_divided(self) -> None:
         unit = read(
-            [("a", {"Species": "Human"}), ("b", {"Tissue": "liver"})],
+            [("a", {"Species": "Human"}), ("b", {"Tissue": "liver"}), ("c", {"Host": "Mus musculus"})],
             summary=[{"species": "Homo sapiens;Mus musculus"}],
         )
-        self.assertEqual([["Human"], []], [values(sample, "species") for sample in unit.samples])
+        self.assertEqual([["Human"], [], ["Mus musculus"]], [values(sample, "species") for sample in unit.samples])
+        self.assertEqual("Host", unit.samples[2].contexts[0].evidence.source_field)
         self.assertEqual(["Homo sapiens", "Mus musculus"], values(unit, "species"))
 
     def test_a_samples_own_species_is_not_overwritten(self) -> None:

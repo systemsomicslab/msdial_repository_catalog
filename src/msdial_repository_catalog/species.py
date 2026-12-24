@@ -4,8 +4,9 @@ A sample's own organism field is read in context.py. This module adds what only 
 
 THE STUDY'S SPECIES. Metabolomics Workbench states the species of the study in its summary and seldom
 in a sample. One species there is the species of every biological sample. Several are not divided over
-the samples: they are kept on the unit, and a sample has a species only if its own fields give one. A
-sample whose fields or whose name say blank, solvent, pool, quality control or reference gets none.
+the samples: they are kept on the unit, and a sample has a species only if its own fields give one, be it
+an organism field or another that holds one of the study's names, such as "Host". A sample whose fields
+or whose name say blank, solvent, pool, quality control or reference gets none.
 
 THE IDS. ISA tables, SDRF and MB-POST put the NCBI taxonomy id beside the organism's name. It goes into
 `ontology_id` as "NCBITaxon:9606". A name to which one study gives two different ids gets none: that
@@ -67,18 +68,25 @@ def study_species(payload: dict[str, Any]) -> StudySpecies:
 
 def add_study_species(samples: Iterable[SampleRecord], study: StudySpecies, source: str) -> list[ContextAssertion]:
     """Complete the samples' own contexts, and return the assertions that belong to the unit."""
-    def assertion(name: str, note: str) -> ContextAssertion:
+    def assertion(name: str, note: str, field_name: str = "", value: Any = "") -> ContextAssertion:
         return ContextAssertion("species", name, name, study.taxonomy_ids.get(name.casefold(), ""), Evidence(
-            source, study.source_field, study.source_value, STUDY_SPECIES, 0.9, note
+            source, field_name or study.source_field, normalize_value(value) or study.source_value,
+            STUDY_SPECIES, 0.9, note,
         ))
 
     only = study.names[0] if len(study.names) == 1 and study.complete else ""
+    known = {} if only else {name.casefold(): name for name in study.names}
     for sample in samples:
         own = [item for item in sample.contexts if item.category == "species"]
         for item in own:
             item.ontology_id = study.taxonomy_ids.get(item.normalized_value.casefold(), "")
-        if only and not own and not _is_control(sample):
+        if own or not (only or known) or _is_control(sample):
+            continue
+        if only:
             sample.contexts.append(assertion(only, "The only species of the study; not a field of this sample."))
+        for field_name, value in sample.attributes.items():
+            if name := known.get(normalize_value(value).casefold()):
+                sample.contexts.append(assertion(name, "The field holds a species of the study.", field_name, value))
     return [assertion(name, "A species the study names for itself.") for name in study.names]
 
 
