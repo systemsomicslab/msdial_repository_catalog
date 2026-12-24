@@ -63,13 +63,30 @@ Example weekly discovery at 03:00 on Sunday:
 Use an operating-system lock (`flock` on Linux) when another process may update
 the same SQLite file.
 
+## Repaired context rules
+
+The species, tissue, and other context rows are written when a study is read, so
+a repaired rule does not reach the studies already stored. This command rebuilds
+them from the stored attributes and source payloads, without any request:
+
+```powershell
+msdial-repository-catalog --database D:\MSDIAL_Catalog\catalog.sqlite reindex-context
+msdial-repository-catalog --database D:\MSDIAL_Catalog\catalog.sqlite reindex-context --apply
+```
+
+The first call only counts. The second writes `sample_context`, the species rows
+of `analysis_unit_context`, and the text index. Units, samples, attributes, files,
+Class proposals, and run records are not written, which neither `reparse` nor a
+crawl can promise. It can be stopped and started again. A study without a stored
+source payload, as in a `thin` snapshot, is left as it is and listed under `failures`.
+
 ## Campaign lock
 
 A reanalysis campaign holds the catalog with `campaign.lock` in the database's
 directory, naming its approval id and process. While the file exists every
 update refuses: `msdial_catalog_update_start`, the update job (a job already
 running stops at its next accession), `crawl`, `crawl-interactive`,
-`ingest-json` and `reparse`. An update would otherwise delete a unit whose
+`ingest-json`, `reparse` and `reindex-context`. An update would otherwise delete a unit whose
 signature changed, with its ratified Class proposal and run records, and rewrite
 the samples of the units that remain.
 
