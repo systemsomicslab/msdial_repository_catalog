@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import unittest
+import urllib.error
 from typing import Any
 
 from msdial_repository_catalog.adapters.common import parse_tab_blocks
 from msdial_repository_catalog.adapters.mbpost import MbPostAdapter
 from msdial_repository_catalog.adapters.metabobank import MetaboBankAdapter
-from msdial_repository_catalog.adapters.metabolights import MetaboLightsAdapter
+from msdial_repository_catalog.adapters.metabolights import MetaboLightsAdapter, declared_technique
 from msdial_repository_catalog.adapters.workbench import MetabolomicsWorkbenchAdapter
 
 
@@ -85,6 +86,77 @@ class NativeAdapterTests(unittest.TestCase):
         payload = MetaboLightsAdapter(client).inspect_metadata("MTBLS1")
         self.assertEqual(2, len(payload["analysis_units"]))
         self.assertEqual({"Positive", "Negative"}, {unit["ion_mode"] for unit in payload["analysis_units"]})
+
+    def test_metabolights_lists_every_public_study(self) -> None:
+        client = FakeClient({"/studies/technology": [
+            {"accession": "MTBLS3", "technology": "UPLC-QTOF-MS/MS"},
+            {"accession": "MTBLS1", "technology": None},
+            {"accession": "MTBLS2", "technology": ""},
+            {"accession": "MTBLS4", "technology": "NMR"},
+            {"accession": "MTBLS5"},
+        ]})
+        self.assertEqual([f"MTBLS{n}" for n in range(1, 6)], MetaboLightsAdapter(client).list_accessions())
+
+    def test_metabolights_reads_the_technique_an_assay_declares(self) -> None:
+        mass = "mass spectrometry"
+        for name, kind, platform, expected in (
+            ("a_MTBLS1_LC-MS_positive_hilic_metabolite_profiling.txt", mass, "Liquid Chromatography MS - positive - hilic", "LC-MS"),
+            ("a_MTBLS1_GC-MS___metabolite_profiling.txt", mass, "", "GC-MS"),
+            ("a_MTBLS1_CPMG-1.txt", "NMR spectroscopy", "Bruker", "NMR"),
+            ("a_MTBLS1_CE-MS_positive_.txt", mass, "Capillary electrophoresis MS - positive", "CE-MS"),
+            ("a_MTBLS1_MS_e03_fia_neg.txt", mass, "Flow Injection Analysis MS - Alternating", "DI-MS"),
+            ("a_MTBLS1_MSImaging_positive.txt", mass, "MS Imaging - positive", "MALDI/imaging"),
+            ("a_MTBLS1_LC-DAD_UV.txt", mass, "Diode array detection MS - - - micrOTOF", "LC-DAD"),
+            # An instrument alone, or two techniques at once, declares none.
+            ("a_MTBLS1_MS_POS_mass_spectrometry.txt", mass, "LTQ FT Ultra (Thermo Scientific)", ""),
+            ("a_MTBLS1_LC-MS_GC-MS_positive.txt", mass, "Liquid Chromatography MS - - - Gas Chromatography MS", ""),
+        ):
+            with self.subTest(name):
+                self.assertEqual(expected, declared_technique(name, {"annotationValue": kind}, platform))
+
+    def test_metabolights_columns_and_declarations_outrank_the_joined_text(self) -> None:
+        """A sample called "LC blank" does not make an NMR assay LC-MS, "Negative control" does not make a positive
+        assay Both, and an extraction sentence that names HILIC does not change the column that was used."""
+        names = ["a_MTBLS1_NMR___metabolite_profiling.txt", "a_MTBLS1_LC-MS_positive_reverse-phase.txt"]
+        study = {"mtblsStudy": {"revisionDatetime": "2025-09-08T11:38:19"}, "isaInvestigation": {"studies": [{"title": "Leaf", "assays": [
+            {"filename": names[0], "technologyType": {"annotationValue": "NMR spectroscopy"}, "technologyPlatform": "Bruker"},
+            {"filename": names[1], "technologyType": {"annotationValue": "mass spectrometry"},
+             "technologyPlatform": "Liquid Chromatography MS - positive - reverse phase"},
+        ]}]}}
+        client = FakeClient({
+            "/" + names[0]: {"data": {"rows": [{"Sample Name": "LC blank 1"}]}},
+            "/" + names[1]: {"data": {"rows": [
+                {"Sample Name": "Negative control 1", "Parameter Value[Scan polarity]": "positive",
+                 "Parameter Value[Column type]": "reverse phase", "Parameter Value[Post Extraction]": "HILIC clean-up"},
+            ]}},
+            "/studies/MTBLS1": study, "/FILES/": "", "/s_MTBLS1.txt": "",
+        })
+        # "/assays" is in no fixture: the study page names the assays, so the listing is not asked for.
+        payload = MetaboLightsAdapter(client).inspect_metadata("MTBLS1")
+        self.assertEqual("2025-09-08T11:38:19", payload["source_updated_at"])
+        units = payload["analysis_units"]
+        self.assertEqual(names, [unit["source_subrecord_id"] for unit in units])
+        self.assertEqual(["NMR", "LC-MS"], [unit["separation"] for unit in units])
+        self.assertEqual(("Positive", "Reversed phase"), (units[1]["ion_mode"], units[1]["chromatography"]))
+
+    def test_metabolights_study_fails_when_the_service_fails_on_a_table(self) -> None:
+        """The public ISA-Tab file is no second way: it can name raw files that the public folder holds as .zip,
+        and a crawl would write those names, without sizes, over a good record."""
+        name = "a_MTBLS1_LC-MS_negative_hilic.txt"
+
+        class Failing(FakeClient):
+            def get_json(self, url: str) -> Any:
+                if url.endswith(name):
+                    raise urllib.error.HTTPError(url, 503, "Service Unavailable", {}, None)
+                return super().get_json(url)
+
+        study = {"isaInvestigation": {"studies": [{"title": "Leaf", "assays": [{"filename": name}]}]}}
+        client = Failing({
+            "/ws/studies/MTBLS1": study, "/FILES/": "", "/s_MTBLS1.txt": "",
+            "/" + name: "Sample Name\tRaw Spectral Data File\nS1\tFILES/S1.d\n",
+        })
+        with self.assertRaises(urllib.error.HTTPError):
+            MetaboLightsAdapter(client).inspect_metadata("MTBLS1")
 
     def test_mbpost_groups_files_by_analytical_condition(self) -> None:
         project = {"location": "MPST1.0", "title": "Lipidomics", "modifiedAt": "2026-01-01"}

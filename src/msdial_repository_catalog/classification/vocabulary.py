@@ -14,7 +14,11 @@ from __future__ import annotations
 import re
 from typing import Iterable
 
-SEPARATION = ("LC-MS", "GC-MS", "CE-MS", "IC-MS", "SFC-MS", "DI-MS", "MALDI/imaging", "NMR", "Unknown")
+# LC-DAD and GC-FID are not mass spectrometry; the MetaboLights adapter names them so that they enter no LC-MS
+# or GC-MS selection.
+SEPARATION = (
+    "LC-MS", "GC-MS", "CE-MS", "IC-MS", "SFC-MS", "DI-MS", "MALDI/imaging", "NMR", "LC-DAD", "GC-FID", "Unknown",
+)
 CHROMATOGRAPHY = (
     "Reversed phase", "HILIC", "Normal phase", "Ion exchange", "Mixed mode", "Not applicable", "Unknown",
 )
