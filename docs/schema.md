@@ -80,8 +80,11 @@ the metabolite contextome:
 - Topic/archetype evidence: aging, inflammation, senescence, stress,
   development, recovery, nutrition, disease
 
-Ontology identifiers are optional in schema v2. Later vocabulary releases can
-add ontology mappings without changing source values.
+Ontology identifiers are optional. `ontology_id` of a species is the NCBI
+taxonomy id the source gives beside the name, as `NCBITaxon:9606`. A name to
+which one study gives two ids has none, nor has a joined list of names or ids, nor
+a common species beside the id of another. Later vocabulary releases can add
+ontology mappings without changing source values.
 
 ## Contextome result boundary
 

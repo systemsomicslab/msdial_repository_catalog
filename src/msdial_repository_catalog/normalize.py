@@ -14,6 +14,7 @@ from .models import (
     StudyRecord,
     stable_id,
 )
+from .species import add_study_species, study_species
 
 
 def project_to_study(project: dict[str, Any], parser_version: str = "legacy-json-v1") -> StudyRecord:
@@ -41,6 +42,7 @@ def project_to_study(project: dict[str, Any], parser_version: str = "legacy-json
         ]
     else:
         study.analysis_units = [_legacy_project_unit(study, project)]
+    add_study_species(study, study_species(project))
     return study
 
 
