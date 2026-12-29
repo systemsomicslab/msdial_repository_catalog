@@ -5,6 +5,12 @@ import re
 import urllib.parse
 from typing import Any
 
+from ..class_proposal import (
+    CONVERTED_SUFFIXES,
+    PACKED_ARCHIVE_SUFFIXES,
+    UNREADABLE_SUFFIXES,
+    VENDOR_RAW_SUFFIXES,
+)
 from .common import (
     RepositoryHttpClient,
     display_field_name,
@@ -101,7 +107,9 @@ class MetabolomicsWorkbenchAdapter:
                     "analysis unit."
                 )
             ambiguous = any(
-                "could not be assigned uniquely" in str(item) for item in warnings
+                "could not be assigned uniquely" in str(item)
+                or str(item).startswith(_UNASSIGNED_WARNING)
+                for item in warnings
             )
             rebuilt.append(
                 {
@@ -137,9 +145,9 @@ class MetabolomicsWorkbenchAdapter:
             f"{self.base}/data/DRCCStudySummary.php?Mode=SetupRawDataDownload&StudyID={accession}"
         )
         try:
-            archives = _download_files(self.client.get_text(download_url), self.base)
+            archives, unrecognised = _download_list(self.client.get_text(download_url), self.base)
         except Exception:
-            archives = []
+            archives, unrecognised = [], []
         samples = _samples(factors)
         study_text = " ".join(
             [row.get("study_title", ""), row.get("study_summary", ""), detail_text]
@@ -173,12 +181,7 @@ class MetabolomicsWorkbenchAdapter:
                     f"raw-file names state: {len(unit_samples)} of {len(samples)} belong to this "
                     "analysis unit."
                 )
-            if ambiguous_files:
-                warnings.append(
-                    "Raw-data archives could not be assigned uniquely to this analysis_id; shared archives are retained."
-                )
-            if not unit_files:
-                warnings.append("No public raw-data archive was identified for this analysis unit.")
+            warnings.extend(_file_warnings(unit_files, ambiguous_files))
             units.append(
                 {
                     "source_subrecord_id": analysis_id,
@@ -193,7 +196,8 @@ class MetabolomicsWorkbenchAdapter:
                     "untargeted": infer_untargeted(study_text, combined),
                     # needs_review used to mean only "this study had more than one unit", which was true of
                     # every multi-unit study and therefore said nothing. It now means the sample
-                    # split could not be made, or the archives could not be assigned to one unit.
+                    # split could not be made, the archives could not be assigned to one unit, or one on
+                    # the page went to none (below).
                     "review_status": "needs_review" if unpartitioned_reason or ambiguous_files else "unreviewed",
                     "sample_metadata": unit_samples,
                     "files": unit_files,
@@ -205,6 +209,11 @@ class MetabolomicsWorkbenchAdapter:
                     "warnings": warnings,
                 }
             )
+        unassigned = _unassigned_archives(archives, [unit["files"] for unit in units])
+        for unit in units:
+            unit["warnings"].extend(_page_warnings(unassigned, unrecognised))
+            if unassigned:
+                unit["review_status"] = "needs_review"
         return {
             "repository": self.name,
             "accession": accession,
@@ -220,22 +229,87 @@ class MetabolomicsWorkbenchAdapter:
         }
 
 
-def _download_files(text: str, base: str) -> list[dict[str, Any]]:
-    pattern = re.compile(
-        r'<a\s+href=["\'](?P<href>[^"\']+)["\'][^>]*>(?P<name>[^<]+)</a>\s*'
-        r'<b>\((?P<size>[^)]+)\)</b>\s*\(Checksum:(?P<checksum>[a-fA-F0-9]+)\)',
-        re.IGNORECASE,
-    )
-    return [
-        {
-            "name": html.unescape(match.group("name")),
-            "size_bytes": parse_size(match.group("size")),
-            "url": urllib.parse.urljoin(base, match.group("href")),
-            "checksum": match.group("checksum").lower(),
+# One entry of a study's download list. The checksum is optional, because the page states none for
+# many archives: this pattern used to require one, and an archive listed without it was dropped as if
+# the study had deposited nothing. The size is optional too, for a link into the download folder.
+_DOWNLOAD_ENTRY = re.compile(
+    r'<a\s+href=["\'](?P<href>[^"\']+)["\'][^>]*>(?P<name>[^<]+)</a>(?:\s*<b>\((?P<size>[^)]*)\)</b>)?'
+    r'(?:\s*\(Checksum:\s*(?P<checksum>[a-fA-F0-9]+)\s*\))?',
+    re.IGNORECASE,
+)
+_DOWNLOAD_FOLDER = "/studydownload/"
+_ARCHIVE_SUFFIXES = (
+    *PACKED_ARCHIVE_SUFFIXES, *VENDOR_RAW_SUFFIXES, *CONVERTED_SUFFIXES, *UNREADABLE_SUFFIXES,
+)
+# The same list carries documents: a results table per analysis (ST..._AN..._Results.txt) and the odd
+# metadata PDF or workbook. They are not raw data. Requiring a checksum had kept them out by accident.
+_DOCUMENT_SUFFIXES = (
+    ".txt", ".csv", ".tsv", ".json", ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+    ".rtf", ".htm", ".html",
+)
+
+
+def _download_list(text: str, base: str) -> tuple[list[dict[str, Any]], list[str]]:
+    """The raw archives a study's download page lists, and the entries that are not known to be one.
+
+    An archive the page states no checksum for is kept with an empty checksum and `checksum_status`
+    not_declared, so a missing declaration reads as the repository's own and not as one lost here. An
+    archive with a checksum has no such key: its entry is what it always was, and a re-crawl of a
+    study that did not change still reads unchanged. A size the page does not state is 0, unknown.
+
+    Documents are left out. Any other entry with a checksum is kept, as it always was. One without is
+    kept when its suffix is that of a packed or raw file, and returned by name when it is not, so the
+    units can say that it was not stored.
+    """
+    files: list[dict[str, Any]] = []
+    unrecognised: list[str] = []
+    for match in _DOWNLOAD_ENTRY.finditer(text):
+        if match["size"] is None and _DOWNLOAD_FOLDER not in match["href"].casefold():
+            continue  # The page's own navigation.
+        name = html.unescape(match["name"])
+        lowered = name.strip().casefold()
+        if lowered.endswith(_DOCUMENT_SUFFIXES):
+            continue
+        checksum = (match["checksum"] or "").lower()
+        if not checksum and not lowered.endswith(_ARCHIVE_SUFFIXES):
+            unrecognised.append(name)
+            continue
+        item: dict[str, Any] = {
+            "name": name,
+            "size_bytes": parse_size(match["size"] or ""),
+            "url": urllib.parse.urljoin(base, match["href"]),
+            "checksum": checksum,
             "role": "raw_archive",
         }
-        for match in pattern.finditer(text)
-    ]
+        if not checksum:
+            item["checksum_status"] = "not_declared"
+        files.append(item)
+    return files, unrecognised
+
+
+_SHARED_ARCHIVES_WARNING = (
+    "Raw-data archives could not be assigned uniquely to this analysis_id; shared archives are retained."
+)
+_NO_ARCHIVE_WARNING = "No public raw-data archive was identified for this analysis unit."
+_NO_CHECKSUM_WARNING = "The download page declares no checksum for "
+_UNASSIGNED_WARNING = "The download page lists raw-data archives that match no analysis unit of this study: "
+_UNRECOGNISED_WARNING = "The download page lists entries that were not stored, as neither an archive nor a document: "
+
+
+def _file_warnings(files: list[dict[str, Any]], ambiguous: bool) -> list[str]:
+    """What a unit's warnings say about the archives assigned to it."""
+    warnings = []
+    if ambiguous:
+        warnings.append(_SHARED_ARCHIVES_WARNING)
+    if not files:
+        warnings.append(_NO_ARCHIVE_WARNING)
+    undeclared = [str(item["name"]) for item in files if not item.get("checksum")]
+    if undeclared:
+        warnings.append(
+            f"{_NO_CHECKSUM_WARNING}{', '.join(undeclared)}; a download cannot be compared with a "
+            "value from the repository."
+        )
+    return warnings
 
 
 def _partition_archives(
@@ -252,6 +326,32 @@ def _partition_archives(
     if matched:
         return matched, False
     return [{**item, "role": "shared_raw_archive"} for item in archives], bool(archives)
+
+
+def _unassigned_archives(
+    archives: list[dict[str, Any]], files_of_units: list[list[dict[str, Any]]]
+) -> list[dict[str, Any]]:
+    """The archives on the page that no unit was given.
+
+    As soon as one archive names a unit's analysis id or polarity, that unit is given only those that
+    do, and an archive whose name says neither goes to no unit. It may be the study's main archive
+    beside QC archives named for a polarity, so it must not disappear without a word.
+    """
+    given = {(item["name"], item["url"]) for files in files_of_units for item in files}
+    return [item for item in archives if (item["name"], item["url"]) not in given]
+
+
+def _page_warnings(unassigned: list[dict[str, Any]], unrecognised: list[str]) -> list[str]:
+    """What every unit of a study says about the entries of its download page that no unit was given."""
+    warnings = []
+    if unassigned:
+        warnings.append(
+            f"{_UNASSIGNED_WARNING}{', '.join(str(item['name']) for item in unassigned)}. They may hold "
+            "this unit's data, so check them before running it on the files listed here."
+        )
+    if unrecognised:
+        warnings.append(f"{_UNRECOGNISED_WARNING}{', '.join(unrecognised)}.")
+    return warnings
 
 
 _POLARITY_TOKEN = re.compile(r"^(?P<mode>pos|neg)(?:itive|ative)?\d*$", re.IGNORECASE)
