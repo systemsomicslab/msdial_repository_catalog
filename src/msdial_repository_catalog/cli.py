@@ -70,6 +70,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     reparse.add_argument("--limit", type=int)
 
+    reindex = commands.add_parser(
+        "reindex-context",
+        help="Rebuild species, tissue and the other sample contexts from the stored records; nothing else",
+    )
+    reindex.add_argument(
+        "--repository", action="append", choices=list(REPOSITORIES),
+        help="Repository to re-index; repeat as needed. Defaults to all repositories.",
+    )
+    reindex.add_argument("--apply", action="store_true", help="Write the changes; without it they are only counted.")
+
     search = commands.add_parser("search", help="Search local analysis units")
     for name in (
         "text", "repository", "separation", "chromatography", "ion-mode",
@@ -233,6 +243,18 @@ def main(argv: list[str] | None = None) -> int:
             )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
+    if args.command == "reindex-context":
+        import sys
+
+        from .reindex_context import reindex_context
+
+        with Catalog(args.database) as catalog:
+            result = reindex_context(
+                catalog, args.repository or list(REPOSITORIES), apply=args.apply,
+                progress=lambda message: print(message, file=sys.stderr, flush=True),
+            )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 1 if result["stopped"] or any(item["failures"] for item in result["repositories"].values()) else 0
     if args.command == "update":
         manager = UpdateJobManager(args.database)
         manager.start(args.repository, mode=args.mode, limit=args.limit)
