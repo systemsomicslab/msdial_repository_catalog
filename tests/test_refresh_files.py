@@ -302,6 +302,25 @@ class RefreshFilesTests(unittest.TestCase):
         self.assertEqual(2, self.catalog.stats()["raw_files"])
         self.assertEqual(4, self.catalog.stats()["samples"])
 
+    def test_the_handoff_calls_undeclared_what_the_refreshed_page_never_stated(self) -> None:
+        """A refresh writes the mark the handoff repeats: on a new archive, not on one whose value is known."""
+        old, new = entry("ST900001_old.zip", "2G", MD5), entry("ST900001_new.zip")
+        silent = {("ST900001_new.zip", f"{MetabolomicsWorkbenchAdapter.base}/studydownload/ST900001_new.zip")}
+        (unit_id,) = self.index("ST900001", old)
+        self.refresh(["ST900001"], ST900001=page("ST900001", old, new))
+        self.assertEqual(silent, self.catalog.undeclared_checksums(REPOSITORY, "ST900001"))
+        # The page stops stating the value: the refresh keeps it.
+        dropped = page("ST900001", entry("ST900001_old.zip", "2G"), new)
+        self.refresh(["ST900001"], ST900001=dropped)
+        self.assertEqual(MD5, self.files(unit_id)["ST900001_old.zip"][1])
+        self.assertEqual(silent, self.catalog.undeclared_checksums(REPOSITORY, "ST900001"))
+        # The value is lost from the row: the refresh cannot keep it, and an earlier snapshot still says so.
+        with self.catalog.connection:
+            self.catalog.connection.execute("UPDATE raw_file SET checksum = ''")
+        self.refresh(["ST900001"], ST900001=dropped)
+        self.assertEqual("", self.files(unit_id)["ST900001_old.zip"][1])
+        self.assertEqual(silent, self.catalog.undeclared_checksums(REPOSITORY, "ST900001"))
+
     def test_a_context_re_index_after_a_refresh_finds_nothing_to_change(self) -> None:
         """Both write without a crawl. The refreshed payload must still give the species it gave before."""
         accession = "ST900001"

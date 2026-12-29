@@ -502,6 +502,10 @@ def msdial_catalog_reanalysis_handoff(
         scope = catalog.download_scope(
             [str(item.get("download_url") or "") for item in unit["files"]]
         )
+        undeclared = (
+            catalog.undeclared_checksums(unit["repository"], unit["accession"])
+            if any(not str(item.get("checksum") or "").strip() for item in unit["files"]) else set()
+        )
     required_review = [
         field
         for field in ("separation", "ion_mode", "acquisition_mode")
@@ -519,7 +523,15 @@ def msdial_catalog_reanalysis_handoff(
     # rows and the analysis inputs below are one projection of the stored rows and agree with each
     # other: a Waters folder is one input and its thirty-odd files are its members, never
     # thirty-odd samples.
-    files = list(unit["files"])
+    # Additive on v1: checksum_status not_declared, only on a file whose row holds no checksum because the
+    # repository's page stated none. An empty checksum alone does not say why it is empty.
+    files = [
+        {**item, "checksum_status": "not_declared"}
+        if not str(item.get("checksum") or "").strip()
+        and (str(item.get("path") or ""), str(item.get("download_url") or "")) in undeclared
+        else item
+        for item in unit["files"]
+    ]
     inputs = list(unit.get("analysis_inputs") or [])
     input_issues = list(unit.get("analysis_input_issues") or [])
     blocking_reasons.extend(
