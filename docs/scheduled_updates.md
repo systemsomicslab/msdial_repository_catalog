@@ -86,9 +86,9 @@ A reanalysis campaign holds the catalog with `campaign.lock` in the database's
 directory, naming its approval id and process. While the file exists every
 update refuses: `msdial_catalog_update_start`, the update job (a job already
 running stops at its next accession), `crawl`, `crawl-interactive`,
-`ingest-json`, `reparse` and `reindex-context`. An update would otherwise delete a unit whose
-signature changed, with its ratified Class proposal and run records, and rewrite
-the samples of the units that remain.
+`ingest-json`, `reparse`, `reindex-context` and `refresh-files`. An update would
+otherwise delete a unit whose signature changed, with its ratified Class proposal
+and run records, and rewrite the samples of the units that remain.
 
 `campaign_lock.acquire_campaign_lock(database, approval_id)` takes the lock and
 `release_campaign_lock(database, approval_id)` removes it. Acquire returns only

@@ -121,6 +121,52 @@ class MetabolomicsWorkbenchAdapter:
             )
         return rebuilt
 
+    def list_archives(self, accession: str) -> tuple[list[dict[str, Any]], list[str]]:
+        """The raw archives one study's download page lists today, and its unrecognised entries.
+
+        Raises when the page cannot be read or is not that study's. A crawl reads such a page as a
+        study without archives; a files-only refresh must not.
+        """
+        text = self.client.get_text(self._download_page(accession))
+        if accession not in text:
+            raise ValueError(f"The response is not the download page of {accession}.")
+        return _download_list(text, self.base)
+
+    def assign_archives(
+        self, units: list[dict[str, Any]], archives: list[dict[str, Any]]
+    ) -> tuple[list[tuple[list[dict[str, Any]], bool]], list[dict[str, Any]]]:
+        """Per stored unit, the archives a crawl would give it and whether they are only shared; and
+        the archives it would give to none."""
+        assigned = [
+            _partition_archives(
+                archives,
+                str(unit.get("source_subrecord_id") or ""),
+                str(unit.get("ion_mode") or "Unknown"),
+                len(units) > 1,
+            )
+            for unit in units
+        ]
+        return assigned, _unassigned_archives(archives, [files for files, _ in assigned])
+
+    def replace_file_warnings(
+        self,
+        warnings: list[str],
+        files: list[dict[str, Any]],
+        ambiguous: bool,
+        unassigned: list[dict[str, Any]],
+        unrecognised: list[str],
+    ) -> list[str]:
+        """A unit's warnings with those about the download page written anew."""
+        about_the_page = (
+            _SHARED_ARCHIVES_WARNING, _NO_ARCHIVE_WARNING, _NO_CHECKSUM_WARNING, _UNASSIGNED_WARNING,
+            _UNRECOGNISED_WARNING,
+        )
+        kept = [item for item in warnings if not str(item).startswith(about_the_page)]
+        return [*kept, *_file_warnings(files, ambiguous), *_page_warnings(unassigned, unrecognised)]
+
+    def _download_page(self, accession: str) -> str:
+        return f"{self.base}/data/DRCCStudySummary.php?Mode=SetupRawDataDownload&StudyID={accession}"
+
     def inspect_metadata(self, accession: str) -> dict[str, Any]:
         accession = accession.upper()
         summary_url = f"{self.base}/rest/study/study_id/{accession}/summary/json"
@@ -141,9 +187,7 @@ class MetabolomicsWorkbenchAdapter:
             detail_text = html_text(self.client.get_text(public_url))
         except Exception:
             detail_text = ""
-        download_url = (
-            f"{self.base}/data/DRCCStudySummary.php?Mode=SetupRawDataDownload&StudyID={accession}"
-        )
+        download_url = self._download_page(accession)
         try:
             archives, unrecognised = _download_list(self.client.get_text(download_url), self.base)
         except Exception:
