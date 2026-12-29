@@ -27,6 +27,7 @@ from msdial_repository_catalog.campaign_lock import (
 from msdial_repository_catalog.class_proposal import field_based_proposal
 from msdial_repository_catalog.normalize import project_to_study
 from msdial_repository_catalog.refresh_files import refresh_files
+from msdial_repository_catalog.reindex_context import reindex_context
 from msdial_repository_catalog.reparse import reparse_repository
 from msdial_repository_catalog.storage import Catalog
 from test_workbench_archives import MD5, StudyClient, entry, page
@@ -300,6 +301,24 @@ class RefreshFilesTests(unittest.TestCase):
         self.assertEqual(1, summary.reparsed, summary.as_dict())
         self.assertEqual(2, self.catalog.stats()["raw_files"])
         self.assertEqual(4, self.catalog.stats()["samples"])
+
+    def test_a_context_re_index_after_a_refresh_finds_nothing_to_change(self) -> None:
+        """Both write without a crawl. The refreshed payload must still give the species it gave before."""
+        accession = "ST900001"
+        self.catalog.ingest_study(project_to_study({
+            "repository": REPOSITORY, "accession": accession, "title": "Fixture",
+            "repository_metadata": {"summary": [{"species": "Mus musculus"}]},
+            "analysis_units": [{
+                "source_subrecord_id": "AN1", "ion_mode": "Positive", "separation": "LC-MS", "files": [],
+                "sample_metadata": [{"sample_id": "S1", "raw_file": "S1.mzML", "values": {"Group": "A"}}],
+            }],
+        }, "0.5.0"))
+        self.refresh([accession], **{accession: page(accession, entry(f"{accession}_all.7z"))})
+        before = self.dump()
+        counts = reindex_context(self.catalog, [REPOSITORY], apply=True)["repositories"][REPOSITORY]["counts"]
+        self.assertEqual((0, 1), (counts["studies_changed"], counts["units_with_sample_species_after"]))
+        self.assertEqual(before, self.dump())
+        self.assertEqual(1, self.catalog.stats()["raw_files"])
 
     def test_one_failing_study_is_reported_and_the_others_are_written(self) -> None:
         for accession in ("ST900001", "ST900002", "ST900003"):
